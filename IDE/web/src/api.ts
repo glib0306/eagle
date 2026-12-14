@@ -6,6 +6,8 @@ export interface Bridge {
   login(username: string, password: string): Promise<{ user: User; expiresInMin: number }>;
   // Sign-in on the computer Eagle Engine runs on, without a password; null when not offered.
   localLogin(): Promise<{ user: User; expiresInMin: number } | null>;
+  // First-run setup on the computer Eagle Engine runs on: the first System Administrator, then signed in as that user.
+  setup(o: { username: string; password: string; displayName?: string; email?: string }): Promise<{ user: User; expiresInMin: number }>;
   logout(): Promise<void>;
   authState(): Promise<{ loggedIn: boolean; user: User | null; ws: string; server: Settings['server'] }>;
   license(): Promise<ServerLicense>;

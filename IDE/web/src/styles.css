@@ -132,6 +132,13 @@ svg.spin { border: 0; }
 .login-brand { display: flex; align-items: center; gap: 16px; margin-bottom: 8px; }
 .login-brand h1 { font-size: 28px; margin: 0; } .login-brand p { color: var(--dim); margin: 0; }
 .login .form-grid { grid-template-columns: 2fr 1fr; margin: 0; }
+.login-card { max-height: calc(100vh - 32px); overflow-y: auto; }
+/* First run: the license and the first administrator, on the sign-in card. */
+.first-run { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line2); border-radius: 10px; background: rgba(77, 163, 255, .05); }
+.first-run.off { opacity: .55; }
+.first-run h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.first-run p { margin: 0; font-size: 12px; line-height: 1.5; }
+.login .first-run .form-grid { grid-template-columns: 1fr 1fr; }
 .server-line { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 7px 10px; border-radius: 6px; }
 .server-line.ok { background: rgba(34, 211, 107, .08); color: #8de9b1; } .server-line.bad { background: rgba(255, 77, 94, .08); color: #ffa3ad; }
 .server-line.wait { background: rgba(77, 163, 255, .08); color: #a8d1ff; }

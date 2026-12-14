@@ -14,6 +14,7 @@ import { adminPage, HUBS, Hub, hubOf, hubViews, openAdmin, openBuild, openBuildE
 import { compile, emptyLogic } from './lib/logic';
 import { useExpert, setExpert } from './lib/expert';
 import { LANGUAGES, Language, language as currentLanguage, onLanguage, setLanguage } from './lib/i18n';
+import { LicenseInstall, MachineId } from '@shared/license';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -74,6 +75,8 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
   const [err, setErr] = useState<string | null>(null);
   const [server, setServer] = useState<any>(null);
   const [lic, setLic] = useState<ServerLicense | null>(null);
+  // First-run setup (Eagle Engine has no users yet): the first System Administrator, created on this computer.
+  const [first, setFirst] = useState({ username: 'admin', displayName: 'System Administrator', email: '', password: '', confirm: '' });
   // While the Eagle Engine on this computer is still starting (about 20 s after Windows starts the IDE), the sign-in
   // waits for it and says so, instead of showing "not reachable"; it checks again every 2 s and on each start-up step.
   const opened = useRef(Date.now());
@@ -107,8 +110,22 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
     const b: any = bridge;
     return b.onLocalServer ? b.onLocalServer(() => { setServer((x: any) => { if (x && x.starting) check(); return x; }); }) : undefined;
   }, [check]);
+  const ready = !!server && !server.error && !server.starting;
+  const needLicense = ready && !!lic && !lic.usable;
+  const needSetup = ready && !!server.setupRequired;
+  const createAdmin = async () => {
+    setErr(null);
+    if (!/^[A-Za-z0-9_.-]{3,64}$/.test(first.username.trim())) { setErr('The user name has 3 to 64 characters: letters, digits, _ . -'); return; }
+    if (first.password !== first.confirm) { setErr('The two passwords are not the same'); return; }
+    setBusy(true);
+    try {
+      const r = await bridge.setup({ username: first.username.trim(), password: first.password, displayName: first.displayName.trim() || undefined, email: first.email.trim() || undefined });
+      onLogin(r.user);
+    } catch (x: any) { setErr(x.message); check(); } finally { setBusy(false); }
+  };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (needSetup) { if (!needLicense && server.setupAllowed) createAdmin(); return; }
     setBusy(true); setErr(null);
     try {
       if (host !== settings.server.host || Number(port) !== settings.server.apiPort) {
@@ -130,19 +147,41 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
         </div>
         <div className={'server-line ' + (server && server.starting ? 'wait' : server && !server.error ? 'ok' : 'bad')}>
           <Icon name={server && server.starting ? 'clock' : server && !server.error ? 'check' : 'alert'} size={16} />
-          {!server ? 'Checking Eagle Engine…' : server.starting ? <span><span>Starting Eagle Engine on this computer…</span>{server.progress ? <span className="muted"> {server.progress}</span> : null}</span> : server.error ? server.error : server.serverName + ' · Eagle Engine ' + server.version + (server.setupRequired ? ' · first-run setup is not done yet (open the Eagle Engine console)' : ' · online')}
+          {!server ? 'Checking Eagle Engine…' : server.starting ? <span><span>Starting Eagle Engine on this computer…</span>{server.progress ? <span className="muted"> {server.progress}</span> : null}</span> : server.error ? server.error : server.serverName + ' · Eagle Engine ' + server.version + (server.setupRequired ? ' · no administrator yet' : ' · online')}
           <button type="button" className="link" onClick={check}>Retry</button>
         </div>
         {lic ? <div className={'server-line ' + (lic.usable ? 'ok' : 'bad')}>
           <Icon name={lic.usable ? 'key' : 'lock'} size={16} />
           {lic.usable && lic.license ? 'License: ' + lic.license.roleLabel + ' role' + (lic.license.licensee ? ' · ' + lic.license.licensee : '') : lic.reason}
         </div> : null}
+        {needLicense ? <div className="first-run">
+          <h3><Icon name="key" size={16} />Install the license</h3>
+          <p className="dim">Eagle Engine needs a license from your license issuer before anyone can sign in. Give the issuer this machine ID, then open the QR code picture you receive or paste its code.</p>
+          {lic && lic.machineId ? <MachineId id={lic.machineId} label="Machine ID of the Eagle Engine computer" /> : null}
+          <LicenseInstall compact onInstall={async (code) => { await post('/license', { code }); await check(); }} />
+        </div> : null}
         {auto === 'busy' ? <div className="server-line wait"><Icon name="key" size={16} />Signing in on this computer…</div> : null}
-        <Field label="Username"><Input autoFocus={!username} value={username} onValue={setUsername} autoComplete="username" /></Field>
-        <Field label="Password"><Input autoFocus={!!username} type="password" value={password} onValue={setPassword} autoComplete="current-password" /></Field>
-        {err ? <ErrorBox error={err} /> : null}
-        <Btn type="submit" kind="primary" busy={busy} disabled={!username || !password}>Sign in</Btn>
-        <small className="dim">Sign in with your Eagle Engine account. Your roles decide what you can design, administer, build and run.</small>
+        {needSetup ? (server.setupAllowed ? <div className={'first-run' + (needLicense ? ' off' : '')}>
+          <h3><Icon name="user" size={16} />Create the first administrator</h3>
+          <p className="dim">Eagle Engine has no users yet. This account becomes the System Administrator; it can only be created here, on the Eagle Engine computer. Keep its password safe: there is no password recovery through the internet.</p>
+          <div className="form-grid">
+            <Field label="User name" hint="3 to 64 characters: letters, digits, _ . -"><Input name="setup-username" value={first.username} onValue={(v) => setFirst({ ...first, username: v })} autoComplete="username" disabled={needLicense} /></Field>
+            <Field label="Display name"><Input name="setup-display" value={first.displayName} onValue={(v) => setFirst({ ...first, displayName: v })} disabled={needLicense} /></Field>
+          </div>
+          <Field label="E-mail (optional)"><Input name="setup-email" type="email" value={first.email} onValue={(v) => setFirst({ ...first, email: v })} disabled={needLicense} /></Field>
+          <div className="form-grid">
+            <Field label="Password" hint="By default at least 10 characters, without the user name"><Input name="setup-password" type="password" value={first.password} onValue={(v) => setFirst({ ...first, password: v })} autoComplete="new-password" disabled={needLicense} /></Field>
+            <Field label="Repeat the password"><Input name="setup-confirm" type="password" value={first.confirm} onValue={(v) => setFirst({ ...first, confirm: v })} autoComplete="new-password" disabled={needLicense} /></Field>
+          </div>
+          {err ? <ErrorBox error={err} /> : null}
+          <Btn type="submit" kind="primary" busy={busy} disabled={needLicense || !first.username.trim() || !first.password || !first.confirm}>Create administrator and sign in</Btn>
+        </div> : <div className="server-line bad"><Icon name="alert" size={16} />Eagle Engine has no users yet. Create the first administrator in the Eagle IIMS IDE on the computer Eagle Engine runs on.</div>) : <>
+          <Field label="Username"><Input autoFocus={!username} value={username} onValue={setUsername} autoComplete="username" /></Field>
+          <Field label="Password"><Input autoFocus={!!username} type="password" value={password} onValue={setPassword} autoComplete="current-password" /></Field>
+          {err ? <ErrorBox error={err} /> : null}
+          <Btn type="submit" kind="primary" busy={busy} disabled={!username || !password}>Sign in</Btn>
+          <small className="dim">Sign in with your Eagle Engine account. Your roles decide what you can design, administer, build and run.</small>
+        </>}
       </form>
     </div>
   );

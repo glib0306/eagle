@@ -27,6 +27,9 @@ export interface Bridge {
   serverChooseDist(): Promise<{ chosen: boolean; path?: string }>;
   serverBuild(o: { code: string; name: string; company?: string; serverId?: string; version?: string; color?: string; ports?: { console?: number; api?: number; ws?: number }; dbPort?: number; packageIds: number[]; icons?: Record<string, string> }): Promise<{ path: string; exe: string; packages: { file: string; name: string; version: string }[]; branded: boolean; runtime: boolean }>;
   openServerConsole(): Promise<void>;
+  // Electron's clipboard (the window's own clipboard permission is refused).
+  copyText(text: string): Promise<boolean>;
+  readText(): Promise<string>;
   // Build › Android APK (shared/node/build/android-build.js).
   androidToolchain(): Promise<AndroidToolchain>;
   androidList(): Promise<AndroidProject[]>;

@@ -6,6 +6,7 @@ import { bridge, get, post, Activity, runAndWait, errorText } from '../api';
 import { useWs, useLoad } from '../store';
 import { Btn, Field, Input, Select, Toggle, Tabs, Empty, KvEditor, uid, PropSection, PropRow, useToolbox } from '../ui';
 import { Icon, ICON_NAMES } from '@shared/icons';
+import { copyText } from '@shared/clipboard';
 import { DesignerProps } from './index';
 import { useExpert } from '../lib/expert';
 import { Control, ISO_KPIS, KPI_INPUT_LABEL, kpiSourceInputs, INPUT_TYPES, CONTAINER_TYPES, THEMES, FONTS, ControlView, InterfaceRuntime, InterfaceSource, ctlStyle, pageStyle, themeOf, flowLayout, FlowView } from '@shared/interface';
@@ -592,7 +593,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
       {mode === 'code' ? (
         <div className="code-tab">
           <div className="row gap pad-s"><span className="dim small">React + TypeScript component generated from this definition. It renders the same controls and calls Eagle Engine through a <code>runActivity</code> function you supply.</span><span className="grow" />
-            <Btn small icon="copy" onClick={() => { navigator.clipboard.writeText(generateTsx(res, content)); ws.toast('Copied'); }}>Copy</Btn>
+            <Btn small icon="copy" onClick={() => { copyText(generateTsx(res, content)).then((ok) => ws.toast(ok ? 'Copied' : 'Copy failed')); }}>Copy</Btn>
             <Btn small icon="download" onClick={() => { exportTsx().catch((e) => ws.toast(errorText(e), 'error')); }}>Export .tsx</Btn></div>
           <pre className="code-view">{generateTsx(res, content)}</pre>
         </div>

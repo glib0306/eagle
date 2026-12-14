@@ -4,6 +4,7 @@
 import React, { useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import { Icon } from './icons';
+import { copyText } from './clipboard';
 import './license.css';
 
 export interface LicenseDetails {
@@ -37,20 +38,15 @@ export async function readQrImage(file: Blob): Promise<string> {
   } finally { URL.revokeObjectURL(url); }
 }
 
-function copy(text: string) {
-  try { navigator.clipboard.writeText(text); } catch (e) {
-    const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
-  }
-}
 
 export function MachineId({ id, label }: { id: string | null; label?: string }) {
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'' | 'ok' | 'failed'>('');
   return (
     <div className="lic-mid">
       <span>{label || 'Machine ID of this computer'}</span>
       <b className="mono">{id || 'unknown'}</b>
-      {id ? <button type="button" className="lic-copy" title="Copy the machine ID" onClick={() => { copy(id); setDone(true); setTimeout(() => setDone(false), 1500); }}>
-        <Icon name={done ? 'check' : 'copy'} size={14} />{done ? 'Copied' : 'Copy'}</button> : null}
+      {id ? <button type="button" className="lic-copy" title="Copy the machine ID" onClick={() => { copyText(id).then((ok) => { setDone(ok ? 'ok' : 'failed'); setTimeout(() => setDone(''), 1500); }); }}>
+        <Icon name={done === 'ok' ? 'check' : done === 'failed' ? 'alert' : 'copy'} size={14} />{done === 'ok' ? 'Copied' : done === 'failed' ? 'Copy failed' : 'Copy'}</button> : null}
     </div>
   );
 }

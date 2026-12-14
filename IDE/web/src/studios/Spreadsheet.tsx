@@ -1,6 +1,7 @@
 // Spreadsheet studio: formula grid (see lib/formula.ts), formula bar, copy / paste, import from business data,
 // CSV export, and charts of a range.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { copyText, readText } from '@shared/clipboard';
 import { get } from '../api';
 import { useWs, useLoad } from '../store';
 import { Btn, Select, Modal, Field, ErrorBox, download, useRun } from '../ui';
@@ -40,12 +41,12 @@ export default function SpreadsheetEditor({ res, content, setContent, readOnly, 
   useEffect(() => { register({ test: () => setChart(rangeName) }); }, [register, rangeName]);
   useEffect(() => { if (active) ws.setStatus({ Cell: selRef, Range: rangeName }); }, [active, selRef, rangeName]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const copy = () => { const data: string[][] = []; for (let r = range.r1; r <= range.r2; r++) { const row: string[] = []; for (let c = range.c1; c <= range.c2; c++) row.push(cells[refName(c, r)] || ''); data.push(row); } setClip({ c: range.c1, r: range.r1, data }); navigator.clipboard.writeText(data.map((r) => r.map((v, i) => display(values[refName(range.c1 + i, range.r1)] === undefined ? v : (v[0] === '=' ? display(values[refName(range.c1 + i, range.r1)]) : v))).join('\t')).join('\n')).catch(() => undefined); };
+  const copy = () => { const data: string[][] = []; for (let r = range.r1; r <= range.r2; r++) { const row: string[] = []; for (let c = range.c1; c <= range.c2; c++) row.push(cells[refName(c, r)] || ''); data.push(row); } setClip({ c: range.c1, r: range.r1, data }); copyText(data.map((r) => r.map((v, i) => display(values[refName(range.c1 + i, range.r1)] === undefined ? v : (v[0] === '=' ? display(values[refName(range.c1 + i, range.r1)]) : v))).join('\t')).join('\n')).catch(() => undefined); };
   const paste = async () => {
     if (readOnly) return;
     const patch: Record<string, string> = {};
     let text = '';
-    try { text = await navigator.clipboard.readText(); } catch (e) { /* clipboard unavailable */ }
+    text = (await readText()) || '';
     const own = clip && clip.data.map((r) => r.join('\t')).join('\n');
     if (clip && (!text || text.replace(/\r/g, '') === clip.data.map((r) => r.map((v) => (v[0] === '=' ? '' : v)).join('\t')).join('\n') || own === text)) {
       clip.data.forEach((row, i) => row.forEach((v, j) => { patch[refName(sel.c + j, sel.r + i)] = shiftFormula(v, sel.c - clip.c, sel.r - clip.r); }));

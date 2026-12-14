@@ -766,6 +766,7 @@
  "Copies the current values (a snapshot). Re-import to refresh.": "复制当前值（快照）。重新导入以刷新。",
  "Copy": "复制",
  "Copy Role": "复制角色",
+ "Copy failed": "复制失败",
  "Copy the machine ID": "复制机器 ID",
  "Copy the update files from removable media, or use Import from File": "从可移动介质复制更新文件，或使用“从文件导入”",
  "Corner radius": "圆角半径",

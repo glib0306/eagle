@@ -1,0 +1,48 @@
+{
+  "name": "eagle-ide",
+  "productName": "Eagle IIMS IDE",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Eagle IIMS IDE - no-code development, administration and build of Windows and web applications for ERP, MES and CPS",
+  "main": "main.js",
+  "author": "Eagle IIMS",
+  "engines": {
+    "node": ">=12.22.0"
+  },
+  "scripts": {
+    "start": "node ../tools/bin.js electron .",
+    "dev:web": "node ../tools/bin.js vite web",
+    "typecheck": "node ../tools/bin.js tsc -p web/tsconfig.json --noEmit",
+    "build:web": "node ../tools/bin.js vite build web",
+    "build": "npm run typecheck && npm run build:web",
+    "build:server": "cd server && npm run build",
+    "stage": "node scripts/stage-server.js",
+    "icons": "node ../tools/bin.js electron scripts/make-icons.js",
+    "package": "node scripts/package.js",
+    "dist": "npm run build && npm run build:server && npm run stage && npm run icons && npm run package",
+    "iso": "npm run build && npm run build:server && npm run stage && npm run icons && node scripts/iso.js --verify --rebuild",
+    "test": "node test/run.js",
+    "test:server": "cd server && npm test",
+    "smoke": "node scripts/smoke.js"
+  },
+  "dependencies": {
+    "ws": "7.5.10"
+  },
+  "devDependencies": {
+    "@types/leaflet": "1.9.8",
+    "@types/react": "18.2.79",
+    "@types/react-dom": "18.2.25",
+    "@vitejs/plugin-react": "1.3.2",
+    "acorn": "8.11.3",
+    "electron": "22.3.27",
+    "electron-packager": "15.5.2",
+    "leaflet": "1.9.4",
+    "prettier": "2.8.8",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "topojson-client": "3.1.0",
+    "typescript": "4.9.5",
+    "vite": "2.9.18",
+    "world-atlas": "2.0.2"
+  }
+}

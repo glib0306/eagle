@@ -1,0 +1,22 @@
+// Administration's access to Eagle Engine: the IDE's bridge and API client (../api), and the resources the
+// administration pages work with.
+export { bridge, api, get, post, put, del, errorText, qs, onTopic, ApiError } from '../api';
+export type { Bridge, BuildInfo, BuildResult, Download, ServerLicense, Settings, User } from '../api';
+import { bridge } from '../api';
+
+// ---- Eagle Engine resources used by the administration pages ----
+export interface Enterprise { id: number; code: string; name: string; shortName: string | null; type: string; industry: string | null; contactPerson: string | null; phone: string | null; email: string | null; address: string | null; country?: string | null; description: string | null; status: string; registeredOn: string | null; licenseNo: string | null; licenseFrom: string | null; licenseTo: string | null; userCapacity: number | null; erp: boolean; mes: boolean; cps: boolean; units: number; personnel: number; linkedUsers: number; registrations: number; createdAt: string; updatedAt: string }
+export interface OrgUnit { id: number; enterprise_id: number; parent_id: number | null; code: string; name: string; unit_type: string; manager: string | null; description: string | null; sort_order: number; status: string; people: number; pos: number }
+export interface Position { id: number; enterprise_id: number; org_unit_id: number | null; code: string; name: string; description: string | null; people: number }
+export interface Person { id: number; enterpriseId: number; enterpriseCode: string; employeeNo: string; name: string; unitId: number | null; unitName: string | null; positionId: number | null; positionName: string | null; userId: number | null; username: string | null; employmentType: string; hireDate: string | null; phone: string | null; email: string | null; status: string; notes: string | null }
+export interface UserRow { id: number; username: string; displayName: string; email: string | null; active: boolean; locked: boolean; mustChangePassword: boolean; lastLoginAt: string | null; lastLoginIp: string | null; createdAt: string; roles: { id: number; code: string; name: string }[]; online: boolean }
+export interface Role { id: number; code: string; name: string; description: string | null; system: boolean; active: boolean; users: number; permissions: string[]; createdAt: string; updatedAt: string }
+export interface Permission { code: string; module: string; description: string }
+export interface Registration { id: number; code: string; name: string; category: string; version: string; status: string; description: string | null; enterpriseId: number | null; enterpriseCode: string | null; projectCode: string | null; modules: { code: string; name: string; enabled: boolean; icon?: string | null }[]; settings: Record<string, any>; accessRoles: string[]; createdBy: string; createdAt: string; updatedAt: string }
+export interface Pkg { id: number; name: string; version: string; description: string | null; projectCode: string | null; status: string; checksum: string; dependencies: Record<string, string>; sizeBytes: number; source: string; createdBy: string; createdAt: string; installedAt: string | null; installedBy: string | null; manifest?: any; summary?: { scripts: number; workflows: number; activities: number; events: number; resources: number }; contents?: any }
+export interface Device { id: number; code: string; name: string; type: string; protocol: string; host: string | null; port: number | null; unitId: number | null; gatewayId: number | null; groupId: number | null; gatewayCode: string | null; location: string | null; description: string | null; config: any; enabled: boolean; status: string; statusMessage: string | null; lastSeenAt: string | null; channelCount: number; alarmCount: number; createdAt: string }
+export interface DeviceGroup { id: number; parentId: number | null; code: string; name: string; description: string | null; isa95Level?: string | null; devices: number }
+export interface AuditRow { id: number; ts: string; username: string | null; ip: string | null; action: string; category: string; resourceType: string | null; resourceId: string | null; outcome: string; details: any }
+
+// Saves a text file chosen by the user (used by the shared saveText).
+export const saveTextFile = (name: string, content: string, filters: { name: string; extensions: string[] }[]) => bridge.saveFile({ defaultName: name, content, filters });

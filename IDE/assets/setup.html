@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Eagle IIMS IDE Setup</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; color: #dbe6ff; background: radial-gradient(circle at 30% 0%, #0d2350 0%, #050b1d 65%); user-select: none; }
+  header { display: flex; align-items: center; gap: 16px; padding: 22px 28px 10px; }
+  header img { width: 76px; height: 76px; border-radius: 14px; box-shadow: 0 0 28px rgba(64,156,255,0.45); }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; color: #fff; }
+  .ver { color: #7f93bd; margin-top: 3px; }
+  main { flex: 1; padding: 10px 28px; overflow: auto; }
+  p { line-height: 1.5; margin: 6px 0 10px; color: #b5c4e6; }
+  label.f { display: block; margin: 14px 0 6px; color: #8fa3cf; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  input[type=text] { flex: 1; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid #27406f; background: #0a1631; color: #fff; font: inherit; }
+  .chk { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: #cdd9f5; }
+  button { height: 32px; padding: 0 18px; border-radius: 6px; border: 1px solid #2d4b82; background: #0f2147; color: #dbe6ff; font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #409cff; }
+  button.primary { background: linear-gradient(180deg, #2f8cff, #1764d8); border-color: #3c95ff; color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  footer { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 28px 20px; border-top: 1px solid rgba(64,156,255,0.15); }
+  .bar { height: 10px; border-radius: 5px; background: #0a1631; border: 1px solid #1e3563; overflow: hidden; margin: 14px 0 8px; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, #2f8cff, #f5b400); transition: width .2s; }
+  .step { color: #9fb2da; min-height: 18px; }
+  .err { color: #ff6b7a; margin-top: 10px; white-space: pre-wrap; }
+  .ok { color: #3ddc84; font-weight: 600; font-size: 15px; }
+  .hidden { display: none; }
+  .note { font-size: 12px; color: #7f93bd; }
+</style>
+</head>
+<body>
+<header><img src="ide.png" alt="" /><div><h1 id="title">Eagle IIMS IDE</h1><div class="ver" id="ver"></div></div></header>
+<main>
+  <section id="pg-options">
+    <p id="t-intro"></p>
+    <label class="f" id="t-folder"></label>
+    <div class="row"><input type="text" id="target" spellcheck="false" /><button id="browse"></button></div>
+    <div class="note" id="t-space"></div>
+    <label class="chk"><input type="checkbox" id="desktop" checked /><span id="t-desktop"></span></label>
+    <label class="chk"><input type="checkbox" id="launch" checked /><span id="t-launch"></span></label>
+    <div class="err" id="err"></div>
+  </section>
+  <section id="pg-progress" class="hidden">
+    <p id="t-installing"></p>
+    <div class="bar"><div id="bar"></div></div>
+    <div class="step" id="step"></div>
+  </section>
+  <section id="pg-done" class="hidden">
+    <p class="ok" id="t-done"></p>
+    <p id="done-detail"></p>
+  </section>
+</main>
+<footer><button id="cancel"></button><button class="primary" id="go"></button></footer>
+<script>
+  const T = {
+    en: { intro: 'Installs the Eagle IIMS IDE with its built-in Eagle Engine (database, executions, devices and application serving) on this computer. It works without internet; no administrator rights are needed.',
+      folder: 'Install into', browse: 'Browse…', space: 'Space needed: about {mb} MB. If the folder holds an earlier version, it is upgraded and the engine\'s data is kept.',
+      desktop: 'Create a desktop shortcut', launch: 'Start the Eagle IIMS IDE when setup is done', install: 'Install', cancel: 'Cancel', close: 'Close', finish: 'Finish',
+      installing: 'Installing…', done: 'The Eagle IIMS IDE is installed.', detail: 'Folder: {dir}\nStart it from the Start menu (Eagle IIMS) or the desktop. To remove it, use Apps & features (or "Uninstall Eagle IIMS IDE" in the Start menu).',
+      upgraded: 'The earlier version was upgraded; its data was kept.', steps: { 'Copying files': 'Copying files', 'Creating shortcuts': 'Creating shortcuts', 'Registering in Apps & features': 'Registering in Apps & features', 'Stopping the installed Eagle Engine': 'Stopping the installed Eagle Engine', 'Removing the previous version (the engine\'s data is kept)': 'Removing the previous version (the engine\'s data is kept)', 'Done': 'Done' } },
+    zh: { intro: '在此计算机上安装 Eagle IIMS IDE 及其内置的 Eagle Engine（数据库、执行、设备和应用服务）。无需互联网，也不需要管理员权限。',
+      folder: '安装到', browse: '浏览…', space: '所需空间：约 {mb} MB。如果该文件夹中有旧版本，将升级并保留引擎数据。',
+      desktop: '创建桌面快捷方式', launch: '安装完成后启动 Eagle IIMS IDE', install: '安装', cancel: '取消', close: '关闭', finish: '完成',
+      installing: '正在安装…', done: 'Eagle IIMS IDE 已安装。', detail: '文件夹：{dir}\n可从开始菜单（Eagle IIMS）或桌面启动。要卸载，请使用“应用和功能”（或开始菜单中的“Uninstall Eagle IIMS IDE”）。',
+      upgraded: '已升级旧版本，数据已保留。', steps: { 'Copying files': '正在复制文件', 'Creating shortcuts': '正在创建快捷方式', 'Registering in Apps & features': '正在注册到“应用和功能”', 'Stopping the installed Eagle Engine': '正在停止已安装的 Eagle Engine', 'Removing the previous version (the engine\'s data is kept)': '正在删除旧版本（保留引擎数据）', 'Done': '完成' } }
+  };
+  const $ = (id) => document.getElementById(id);
+  let t = T.en; let result = null; let state = 'options';
+  const show = (pg) => { ['options', 'progress', 'done'].forEach((x) => $('pg-' + x).classList.toggle('hidden', x !== pg)); state = pg; };
+  window.setup.info().then((i) => {
+    t = i.zh ? T.zh : T.en;
+    $('ver').textContent = (i.zh ? '版本 ' : 'Version ') + i.version;
+    ['intro', 'folder', 'desktop', 'launch', 'installing', 'done'].forEach((k) => { $('t-' + k).textContent = t[k]; });
+    $('t-space').textContent = t.space.replace('{mb}', i.sizeMb);
+    $('browse').textContent = t.browse; $('cancel').textContent = t.cancel; $('go').textContent = t.install;
+    $('target').value = i.target;
+  });
+  $('browse').onclick = async () => { const d = await window.setup.choose($('target').value); if (d) $('target').value = d; };
+  window.setup.onProgress((p) => {
+    $('step').textContent = (t.steps[p.step] || p.step) + (p.total ? ' · ' + Math.round(100 * p.done / p.total) + ' %' : '');
+    if (p.total) $('bar').style.width = Math.round(100 * p.done / p.total) + '%';
+  });
+  $('cancel').onclick = () => window.setup.close();
+  $('go').onclick = async () => {
+    if (state === 'done') { if ($('launch').checked && result) window.setup.launch(result.exe); else window.setup.close(); return; }
+    $('err').textContent = '';
+    show('progress'); $('go').disabled = true; $('cancel').disabled = true;
+    const r = await window.setup.install({ target: $('target').value.trim(), shortcuts: true, desktop: $('desktop').checked });
+    $('go').disabled = false; $('cancel').disabled = false;
+    if (!r.ok) { show('options'); $('err').textContent = r.error; return; }
+    result = r; show('done');
+    $('done-detail').textContent = t.detail.replace('{dir}', r.target) + (r.upgrade ? '\n' + t.upgraded : '');
+    $('go').textContent = t.finish; $('cancel').textContent = t.close;
+  };
+</script>
+</body>
+</html>

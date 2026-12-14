@@ -1,0 +1,80 @@
+{
+  "general": {
+    "serverName": "Eagle Engine",
+    "serverId": "ES-001",
+    "consolePort": 46100,
+    "apiPort": 46101,
+    "wsPort": 46102,
+    "logLevel": "info",
+    "timeZone": "America/Los_Angeles",
+    "language": "en"
+  },
+  "paths": {
+    "projects": "data/projects",
+    "packages": "data/packages",
+    "data": "data",
+    "logs": "logs",
+    "backups": "data/backups"
+  },
+  "options": {
+    "autoStart": false,
+    "autoRecovery": true,
+    "notifications": true,
+    "performanceMonitoring": true
+  },
+  "network": {
+    "bindAddress": "0.0.0.0",
+    "allowedNetworks": [
+      "127.0.0.0/8",
+      "::1/128",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16"
+    ],
+    "corsOrigins": [
+      "http://localhost",
+      "http://127.0.0.1"
+    ]
+  },
+  "database": {
+    "managed": true,
+    "host": "127.0.0.1",
+    "port": 46103,
+    "database": "bizdb",
+    "user": "eagle",
+    "poolSize": 10
+  },
+  "services": {
+    "erp": true,
+    "mes": true,
+    "cps": true
+  },
+  "execution": {
+    "maxConcurrent": 8,
+    "defaultTimeoutMs": 60000,
+    "scriptMemoryMb": 64,
+    "historyRetentionDays": 90
+  },
+  "integration": {
+    "pollIntervalMs": 1000,
+    "commandTimeoutMs": 5000,
+    "reconnectMs": 5000,
+    "measurementLogIntervalMs": 10000,
+    "measurementRetentionDays": 30
+  },
+  "security": {
+    "sessionTimeoutMin": 30,
+    "maxLoginAttempts": 5,
+    "lockoutMinutes": 15,
+    "passwordMinLength": 10,
+    "requireComplexPasswords": true
+  },
+  "logging": {
+    "retentionDays": 30
+  },
+  "backup": {
+    "enabled": true,
+    "schedule": "0 2 * * *",
+    "keep": 14
+  }
+}

@@ -1,0 +1,42 @@
+# Installed packages (npm install restores them from package-lock.json)
+node_modules/
+
+# Built and packaged output
+IDE/dist/
+IDE/build/
+IDE/web/dist/
+IDE/server/runtime/dist/
+QRGenerator/dist/
+QRGenerator/web/dist/
+
+# Toolchains carried by the IDE (large binaries; see README: "Toolchains not in the repository")
+IDE/server/android/
+IDE/server/node-store/
+IDE/server/mysql/
+IDE/server/python/runtime/
+
+# Live state: databases, logs, downloads, backups
+IDE/server/data/
+IDE/server/logs/
+*.log
+
+# Secrets and machine-specific settings: never commit
+QRGenerator/keys/
+IDE/server/config/secrets.json
+IDE/server/config/*.license
+IDE/server/config/my.ini
+*.pem
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+
+# Personal documents and editor/assistant settings
+*.docx
+.claude/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

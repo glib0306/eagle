@@ -1,0 +1,45 @@
+{
+  "compilerOptions": {
+    "target": "ES2019",
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ES2019"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Node",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "noEmit": true,
+    "types": [],
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": [
+        "../../shared/web/*"
+      ],
+      "@app/*": [
+        "src/admin/*"
+      ],
+      "@expression": [
+        "../server/src/ecu/expression.js"
+      ],
+      "@kpi": [
+        "../server/src/iso/kpi22400.js"
+      ],
+      "@isoformats": [
+        "../server/src/iso/formats.js"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

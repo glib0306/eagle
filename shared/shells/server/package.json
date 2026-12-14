@@ -1,0 +1,13 @@
+{
+  "name": "eagle-server-shell",
+  "productName": "Eagle Engine",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Window and tray of a branded Eagle Engine built by the Eagle IIMS IDE (Build › Server); the build writes its own package.json",
+  "main": "main.js",
+  "author": "Eagle IIMS",
+  "scripts": {
+    "start": "node ../../../tools/bin.js electron .",
+    "icons": "node ../../../tools/bin.js electron scripts/make-icons.js"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "eagle-qrgenerator",
+  "productName": "QRGenerator",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Eagle IIMS 2.0 QR Generator - issues the QR code licenses of the Eagle IIMS IDE and its Eagle Engine",
+  "main": "main.js",
+  "author": "Eagle IIMS",
+  "engines": {
+    "node": ">=12.22.0"
+  },
+  "scripts": {
+    "start": "node ../tools/bin.js electron .",
+    "dev:web": "node ../tools/bin.js vite web",
+    "typecheck": "node ../tools/bin.js tsc -p web/tsconfig.json --noEmit",
+    "build:web": "node ../tools/bin.js vite build web",
+    "build": "npm run typecheck && npm run build:web",
+    "icons": "node ../tools/bin.js electron scripts/make-icons.js",
+    "package": "node scripts/package.js",
+    "dist": "npm run build && npm run icons && npm run package",
+    "test": "node test/run.js"
+  },
+  "dependencies": {
+    "jsqr": "1.4.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/react": "18.2.79",
+    "@types/react-dom": "18.2.25",
+    "@vitejs/plugin-react": "1.3.2",
+    "electron": "22.3.27",
+    "electron-packager": "15.5.2",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "typescript": "4.9.5",
+    "vite": "2.9.18"
+  }
+}

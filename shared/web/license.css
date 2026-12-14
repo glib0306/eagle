@@ -1,0 +1,45 @@
+/* License status and activation (shared/web/license.tsx); uses the colour variables every Eagle IIMS theme defines. */
+.lic-card { border: 1px solid var(--line, #1b3156); border-radius: 10px; padding: 14px 16px; background: var(--panel2, #10223d); display: grid; gap: 12px; color: var(--text, #e6eefc); }
+.lic-card.ok { border-color: rgba(34, 211, 107, .55); }
+.lic-card.bad, .lic-card.none { border-color: rgba(255, 77, 94, .55); }
+.lic-head { display: flex; gap: 12px; align-items: center; }
+.lic-head > div { display: grid; gap: 2px; }
+.lic-head b { font-size: 15px; }
+.lic-head small { color: var(--dim, #8da4c8); }
+.lic-card.ok .lic-head > svg { color: var(--green, #22d36b); }
+.lic-card.bad .lic-head > svg, .lic-card.none .lic-head > svg { color: var(--red, #ff4d5e); }
+.lic-mid { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; background: rgba(30, 139, 255, .10); border: 1px dashed rgba(30, 139, 255, .45); }
+.lic-mid > span { color: var(--dim, #8da4c8); }
+.lic-mid > b { font-size: 16px; letter-spacing: 1px; user-select: all; }
+.lic-mid .mono, .lic-grid .mono { font-family: var(--mono, Consolas, monospace); }
+.lic-copy { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; background: transparent; color: var(--blue, #1e8bff); border: 1px solid var(--line2, #22497f); border-radius: 6px; padding: 3px 9px; cursor: pointer; font: inherit; font-size: 12px; }
+.lic-copy:hover { background: rgba(30, 139, 255, .15); }
+.lic-grid { display: grid; grid-template-columns: 150px 1fr; gap: 7px 14px; align-items: center; }
+.lic-grid > span { color: var(--dim, #8da4c8); }
+.lic-grid > b { font-weight: 600; min-width: 0; }
+.lic-grid .lic-wrap { font-weight: 400; white-space: normal; line-height: 1.4; }
+.lic-roles { display: inline-flex; gap: 4px; }
+.lic-roles span { padding: 2px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; border: 1px solid var(--line2, #22497f); color: var(--dim, #8da4c8); }
+.lic-roles span.on { background: rgba(30, 139, 255, .18); color: var(--text, #e6eefc); }
+.lic-roles span.cur { background: var(--blue, #1e8bff); border-color: var(--blue, #1e8bff); color: #fff; }
+.lic-install { display: grid; gap: 10px; }
+.lic-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line2, #22497f); background: var(--raise, #142a4a); color: var(--text, #e6eefc); font: inherit; cursor: pointer; }
+.lic-btn.primary { background: var(--blue, #1e8bff); border-color: var(--blue, #1e8bff); color: #fff; font-weight: 600; padding: 10px 16px; }
+.lic-btn:disabled { opacity: .5; cursor: default; }
+.lic-btn:not(:disabled):hover { filter: brightness(1.12); }
+.lic-or { color: var(--dim, #8da4c8); font-size: 12px; text-align: center; }
+.lic-paste { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
+.lic-paste textarea { font-family: var(--mono, Consolas, monospace); font-size: 12px; resize: vertical; min-height: 44px; background: var(--bg2, #08142b); color: var(--text, #e6eefc); border: 1px solid var(--line, #17345f); border-radius: 8px; padding: 6px 8px; word-break: break-all; }
+.lic-msg { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; }
+.lic-msg svg { flex: none; margin-top: 1px; }
+.lic-msg.bad { background: rgba(255, 77, 94, .12); color: #ff8f9a; }
+.lic-msg.ok { background: rgba(34, 211, 107, .12); color: #5fe397; }
+.lic-gate { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 30px; background: radial-gradient(ellipse at top, #0f2a55 0%, var(--bg, #050d1f) 70%); color: var(--text, #e6eefc); }
+.lic-gate-box { width: min(720px, 100%); display: grid; gap: 16px; background: var(--panel, rgba(10, 26, 52, .86)); border: 1px solid var(--line2, #22497f); border-radius: 14px; padding: 26px 28px; box-shadow: 0 20px 60px rgba(0, 0, 0, .45); }
+.lic-gate-title { display: flex; gap: 14px; align-items: center; }
+.lic-gate-title h1 { margin: 0; font-size: 22px; }
+.lic-gate-title p { margin: 2px 0 0; color: var(--dim, #8da4c8); }
+.lic-gate-text { margin: 0; color: var(--dim, #8da4c8); line-height: 1.5; }
+.lic-locked { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 50px 20px; text-align: center; color: var(--dim, #8da4c8); }
+.lic-locked svg { color: var(--yellow, #f5c518); }
+.lic-locked b { color: var(--text, #e6eefc); font-size: 16px; }

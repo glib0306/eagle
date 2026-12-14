@@ -1,0 +1,32 @@
+{
+  "name": "eagle-iims-modules",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Eagle IIMS 2.0: the node modules shared by the Eagle IIMS IDE (with its Eagle Engine in IDE/server) and QRGenerator (one node_modules folder for all projects; Node resolves modules from parent folders)",
+  "engines": {
+    "node": ">=12.22.0"
+  },
+  "dependencies": {
+    "@types/leaflet": "1.9.8",
+    "@types/react": "18.2.79",
+    "@types/react-dom": "18.2.25",
+    "@vitejs/plugin-react": "1.3.2",
+    "acorn": "8.11.3",
+    "electron": "22.3.27",
+    "electron-packager": "15.5.2",
+    "express": "4.21.2",
+    "jsqr": "1.4.0",
+    "leaflet": "1.9.4",
+    "mysql2": "2.3.3",
+    "prettier": "2.8.8",
+    "qrcode": "1.5.4",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "sql.js": "1.8.0",
+    "topojson-client": "3.1.0",
+    "typescript": "4.9.5",
+    "vite": "2.9.18",
+    "world-atlas": "2.0.2",
+    "ws": "7.5.10"
+  }
+}

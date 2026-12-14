@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:" />
+<title>Eagle Engine</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { font-family: 'Segoe UI', Tahoma, sans-serif; color: #e8f1ff; background: radial-gradient(600px 300px at 80% -20%, #0e3466, transparent 60%), #050f22;
+    border: 1px solid #1f4a80; box-sizing: border-box; display: flex; flex-direction: column; padding: 28px 30px; -webkit-app-region: drag; user-select: none; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand h1 { margin: 0; font-size: 26px; font-weight: 600; }
+  .brand p { margin: 2px 0 0; color: #8fa6c8; }
+  .status { margin-top: 26px; font-size: 16px; display: flex; align-items: center; gap: 12px; }
+  .spin { width: 18px; height: 18px; border: 3px solid #1f4a80; border-top-color: #2f8cff; border-radius: 50%; animation: s 0.9s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  .bar { margin-top: 14px; height: 6px; background: #0d2650; border-radius: 4px; overflow: hidden; }
+  .bar div { width: 35%; height: 100%; background: linear-gradient(90deg, #1667e0, #4aa8ff); border-radius: 4px; animation: b 1.6s ease-in-out infinite; }
+  @keyframes b { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+  .log { margin-top: 18px; flex: 1; font-family: Consolas, monospace; font-size: 11px; color: #7f97bb; overflow: hidden; white-space: pre; }
+  .foot { color: #5f789c; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="brand">
+    <img src="assets/logo-mark.png" width="77" height="58" alt="">
+    <div><h1>Eagle IIMS 2.0 · Eagle Engine</h1><p>Industrial Information Management System</p></div>
+  </div>
+  <div class="status"><div class="spin"></div><span id="text">Starting…</span></div>
+  <div class="bar"><div></div></div>
+  <div class="log" id="log"></div>
+  <div class="foot">Node.js 12 · MySQL 5.6 · local network only</div>
+<script>
+  if (window.eagleDesktop) window.eagleDesktop.onStatus(function (d) {
+    if (d.text) document.getElementById('text').textContent = d.text;
+    if (d.log && d.log.length) document.getElementById('log').textContent = d.log.join('\n');
+  });
+</script>
+</body>
+</html>

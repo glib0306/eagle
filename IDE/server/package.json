@@ -1,0 +1,40 @@
+{
+  "name": "eagle-engine",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Eagle IIMS 2.0 Eagle Engine (built into the Eagle IIMS IDE) - runtime and Business Execution Control Unit for ERP, MES and CPS",
+  "main": "bin/eagle-engine.js",
+  "engines": {
+    "node": ">=12.22.0"
+  },
+  "scripts": {
+    "start": "node bin/eagle-engine.js",
+    "server": "node src/main.js",
+    "typecheck": "node ../../tools/bin.js tsc -p runtime/tsconfig.json --noEmit",
+    "build:runtime": "node ../../tools/bin.js vite build runtime",
+    "build": "npm run typecheck && npm run build:runtime",
+    "sample": "node tools/build-sample-package.js",
+    "modbus-sim": "node tools/modbus-sim.js",
+    "test": "node test/run.js"
+  },
+  "dependencies": {
+    "express": "4.21.2",
+    "jsqr": "1.4.0",
+    "mysql2": "2.3.3",
+    "ws": "7.5.10"
+  },
+  "devDependencies": {
+    "@types/react": "18.2.79",
+    "@types/react-dom": "18.2.25",
+    "@vitejs/plugin-react": "1.3.2",
+    "electron": "22.3.27",
+    "leaflet": "1.9.4",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "sql.js": "1.8.0",
+    "topojson-client": "3.1.0",
+    "typescript": "4.9.5",
+    "vite": "2.9.18",
+    "world-atlas": "2.0.2"
+  }
+}

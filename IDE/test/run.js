@@ -451,9 +451,9 @@ async function endToEnd(u) {
       await new Promise((resolve) => { const c = spawn(require('electron'), [ROOT, '--smoke-test=' + outFile], { cwd: ROOT, env, stdio: 'ignore', windowsHide: true }); c.on('exit', resolve); });
       const r = JSON.parse(fs.readFileSync(outFile, 'utf8')); fs.unlinkSync(outFile); fs.unlinkSync(script);
       if (r.scenarios) r.scenarios.results.forEach((s) => console.log('        ' + (s.ok ? 'ok   ' : 'FAIL ') + s.name + (s.ok ? (s.detail ? ' (' + s.detail + ')' : '') : ': ' + s.error + '\n             screen: ' + String(s.screen).replace(/\s+/g, ' ').slice(0, 240))));
+      setupByWindow = !(await client.identity()).setupRequired; // what the window did, even if a check failed
       if (!r.ok) throw new Error(JSON.stringify({ error: r.error, failedScenarios: r.scenarios && r.scenarios.failed }));
       assert.strictEqual(ok(await client.request('GET', '/api/license', null, { noAuth: true })).license.role, 'advanced');
-      setupByWindow = true;
     });
   }
 

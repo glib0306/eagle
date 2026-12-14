@@ -5,6 +5,7 @@ import { get, post, put, del, errorText } from '../api';
 import { useWs, useLoad } from '../store';
 import { Btn, Field, Input, Select, Toggle, Panel, Tabs, Empty, ErrorBox, Modal, fmtValue, useRun, download, PropSection, PropRow, useToolbox } from '../ui';
 import { Icon } from '@shared/icons';
+import { copyText } from '@shared/clipboard';
 import { DesignerProps } from './index';
 import { csvCell } from '../lib/text';
 import ExprBuilder, { MapBuilder, TemplateBuilder, ExprField } from '../lib/ExprBuilder';
@@ -250,7 +251,7 @@ export default function DataModeler({ res, content, setContent, readOnly, regist
           </div>
           {bottom ? (
             <div className="erd-bottom">
-              <section><header><b>Generated SQL (MySQL 5.6)</b><small className="dim">{selT ? 'app_' + selT.name : 'all tables'}</small><span className="grow" /><button className="x" title="Copy" onClick={() => { navigator.clipboard.writeText(tableSql); ws.toast('Copied'); }}><Icon name="copy" size={13} /></button></header><pre className="code-view">{tableSql || (model.tables.length ? '…' : '')}</pre></section>
+              <section><header><b>Generated SQL (MySQL 5.6)</b><small className="dim">{selT ? 'app_' + selT.name : 'all tables'}</small><span className="grow" /><button className="x" title="Copy" onClick={() => { copyText(tableSql).then((ok) => ws.toast(ok ? 'Copied' : 'Copy failed')); }}><Icon name="copy" size={13} /></button></header><pre className="code-view">{tableSql || (model.tables.length ? '…' : '')}</pre></section>
               <section><header><b>Model Validation</b><span className="grow" />{issues.length ? <small className="c-yellow">{issues.length} issue(s)</small> : <small className="c-green">OK</small>}</header>
                 <div className="valid-list">
                   {!issues.length ? <>

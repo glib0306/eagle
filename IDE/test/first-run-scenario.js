@@ -23,6 +23,18 @@
       lic ? (setup ? 'license section and a disabled setup form' : 'no setup form') : 'no license section');
     const mid = lic && lic.querySelector('.lic-mid b');
     check('the machine ID is shown for the license issuer', mid && /\w{5}-\w{5}/.test(mid.innerText), mid ? mid.innerText : 'none');
+    // Copy puts the machine ID on the Windows clipboard (to paste it into QR Generator).
+    // Windows refuses the clipboard to every program while the screen is locked: then this check is skipped.
+    await window.eagleide.copyText('probe-' + Date.now());
+    const usable = /^probe-/.test(await window.eagleide.readText());
+    if (!usable) check('Copy puts the machine ID on the clipboard (skipped: Windows clipboard not available, screen locked?)', true, 'skipped');
+    else {
+      await window.eagleide.copyText('');
+      button(lic, 'Copy').click();
+      const copied = await until(() => /Copied|Copy failed/.test(lic.querySelector('.lic-mid').innerText), 3000);
+      const clip = await window.eagleide.readText();
+      check('Copy puts the machine ID on the clipboard', copied && mid && clip === mid.innerText.trim(), 'clipboard: "' + clip + '"');
+    }
 
     setValue(lic.querySelector('.lic-paste textarea'), '__LICENSE__');
     await sleep(100);

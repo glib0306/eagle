@@ -4,7 +4,7 @@
 // Windows exe or a web application (Build).
 // The page (React, web/dist) reaches Eagle Engine, files and local hardware only through the narrow bridge in
 // preload.js; every call is handled here. Business logic, data and permissions stay in Eagle Engine.
-const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -74,7 +74,7 @@ const MAIN_ZH = {
   'Prepare offline: choose the project folder (with package-lock.json)': '离线准备：选择项目文件夹（含 package-lock.json）',
   'Import an offline pack (.zip)': '导入离线包（.zip）', 'Import an offline pack folder (.eagle-offline)': '导入离线包文件夹（.eagle-offline）',
   'Remove Node project': '删除 Node 项目', 'Remove the IDE\'s copy of this project and what was built from it?': '删除 IDE 中此项目的副本及其构建结果？',
-  'Program not found': '未找到程序',
+  'Program not found': '未找到程序', 'Cut': '剪切', 'Copy': '复制', 'Paste': '粘贴', 'Select all': '全选',
   'Create the first administrator on the computer Eagle Engine runs on': '请在运行 Eagle Engine 的计算机上创建第一个管理员'
 };
 const STATE_ZH = { starting: '启动中', running: '运行中', stopping: '停止中', restarting: '重启中', stopped: '已停止', paused: '已暂停' };
@@ -306,6 +306,9 @@ function registerIpc() {
   handle('node:show', (a) => { const f = String(a.path || ''); const known = nodeKnown(f); if (known && fs.existsSync(f)) shell.showItemInFolder(f); return known; });
   handle('node:open', (a) => { const f = String(a.path || ''); if (!nodeKnown(f) || !/\.exe$/i.test(f) || !fs.existsSync(f)) throw new Error(T('Program not found')); require('child_process').spawn(f, [], { cwd: path.dirname(f), detached: true, stdio: 'ignore' }).unref(); return true; });
 
+  // Clipboard through Electron (the window's own clipboard permission is refused): Copy buttons, spreadsheet paste.
+  handle('clipboard:write', (a) => { clipboard.writeText(String((a && a.text) || '')); return true; });
+  handle('clipboard:read', () => clipboard.readText());
   handle('shell:openServer', () => shell.openExternal('http://' + settings.server.host + ':' + ((Number(settings.server.apiPort) || 46101) - 1) + '/'));
 
   // ---- the Eagle Engine of this computer (Server section) ----
@@ -370,6 +373,18 @@ function setupSession() {
     const u = d.url;
     const allowed = /^(file|data|blob|devtools|chrome-extension):/.test(u) || (settings.map.tileUrl && d.resourceType === 'image' && /^https?:/.test(u));
     cb({ cancel: !allowed });
+  });
+}
+
+// Right-click on a text field or a selection: Cut, Copy, Paste, Select all (the window has no Edit menu).
+function editMenu(w, label) {
+  w.webContents.on('context-menu', (e, p) => {
+    if (!p.isEditable && !(p.selectionText || '').trim()) return;
+    const f = p.editFlags || {};
+    const items = p.isEditable
+      ? [{ role: 'cut', label: label('Cut'), enabled: !!f.canCut }, { role: 'copy', label: label('Copy'), enabled: !!f.canCopy }, { role: 'paste', label: label('Paste'), enabled: !!f.canPaste }, { type: 'separator' }, { role: 'selectAll', label: label('Select all'), enabled: !!f.canSelectAll }]
+      : [{ role: 'copy', label: label('Copy'), enabled: !!f.canCopy }];
+    Menu.buildFromTemplate(items).popup({ window: w });
   });
 }
 
@@ -463,6 +478,7 @@ function createWindow() {
     icon: fs.existsSync(ICON) ? ICON : undefined, title: 'Eagle IIMS IDE',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
   });
+  editMenu(win, T);
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('maximize', () => send('window:state', { maximized: true }));

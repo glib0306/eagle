@@ -113,6 +113,18 @@ function registerIpc() {
   });
 }
 
+// Right-click on a text field or a selection: Cut, Copy, Paste, Select all (the window has no Edit menu).
+function editMenu(w, label) {
+  w.webContents.on('context-menu', (e, p) => {
+    if (!p.isEditable && !(p.selectionText || '').trim()) return;
+    const f = p.editFlags || {};
+    const items = p.isEditable
+      ? [{ role: 'cut', label: label('Cut'), enabled: !!f.canCut }, { role: 'copy', label: label('Copy'), enabled: !!f.canCopy }, { role: 'paste', label: label('Paste'), enabled: !!f.canPaste }, { type: 'separator' }, { role: 'selectAll', label: label('Select all'), enabled: !!f.canSelectAll }]
+      : [{ role: 'copy', label: label('Copy'), enabled: !!f.canCopy }];
+    Menu.buildFromTemplate(items).popup({ window: w });
+  });
+}
+
 function setupSession() {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((wc, permission, cb) => cb(false));
@@ -126,6 +138,7 @@ function createWindow() {
     icon: fs.existsSync(ICON) ? ICON : undefined, title: 'Eagle IIMS 2.0 QR Generator',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
   });
+  editMenu(win, (s) => s);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('maximize', () => send('window:state', { maximized: true }));

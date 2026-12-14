@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('eagleide', {
   serverChooseDist: () => invoke('server:chooseDist'),
   serverBuild: (opts) => invoke('server:build', opts),
   openServerConsole: () => invoke('shell:openServer'),
+  copyText: (text) => invoke('clipboard:write', { text }),
+  readText: () => invoke('clipboard:read'),
   // Android APK (shared/node/build/android-build.js): import an Android Studio project, build it offline.
   androidToolchain: () => invoke('android:toolchain'),
   androidList: () => invoke('android:list'),

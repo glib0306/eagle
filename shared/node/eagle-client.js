@@ -130,6 +130,21 @@ class EagleClient {
     return { user: r.body.user, expiresInMin: r.body.expiresInMin };
   }
 
+  // First-run setup on the computer Eagle Engine runs on: creates the first System Administrator (only while Eagle
+  // Engine has no users) and signs in as that user, like login(). Needs a usable license, like every sign-in.
+  async setup(o) {
+    const lic = await this.checkLicense();
+    if (!lic.usable) throw new Error(lic.reason);
+    const body = { username: String(o.username || '').trim(), password: String(o.password || ''), displayName: o.displayName || undefined, email: o.email || undefined, client: this.client };
+    const r = await this.request('POST', '/api/auth/setup', body, { noAuth: true, timeoutMs: 20000 });
+    if (r.status !== 201) throw new Error((r.body && r.body.error) || 'Setup failed (HTTP ' + r.status + ')');
+    if (!r.body.token) throw new Error('This Eagle Engine is too old for the first-run setup of the IDE; update it');
+    this.token = r.body.token;
+    this.user = r.body.user;
+    this.connectWs();
+    return { user: r.body.user, expiresInMin: r.body.expiresInMin };
+  }
+
   // Sign-in on the computer Eagle Engine runs on, without a password: masterKey comes from that installation's
   // config/secrets.json. Resolves null when Eagle Engine does not offer it (turned off, or another computer).
   async localLogin(masterKey) {

@@ -434,10 +434,40 @@ async function endToEnd(u) {
     return waitFor(async () => { const x = ok(await api('GET', '/executions/' + e.id)); return ['completed', 'failed', 'cancelled'].indexOf(x.status) >= 0 ? x : null; }, 30000, type + ' ' + target);
   };
 
+  // First run in the window: Eagle Engine without a license and without users. The sign-in card installs the license,
+  // creates the first System Administrator and opens the IDE signed in (test/first-run-scenario.js).
+  let setupByWindow = false;
+  if (!NO_UI) {
+    await test('first run in the IDE window: license from the sign-in card, then the first administrator, then signed in', async () => {
+      const code = fs.readFileSync(TEST_LICENSE, 'utf8').trim();
+      fs.unlinkSync(TEST_LICENSE); await sleep(6000); // Eagle Engine re-reads its license file within 5 s
+      assert.strictEqual(ok(await client.request('GET', '/api/license', null, { noAuth: true })).licensed, false);
+      const script = path.join(os.tmpdir(), 'ide-first-run-' + process.pid + '.js');
+      fs.writeFileSync(script, fs.readFileSync(path.join(__dirname, 'first-run-scenario.js'), 'utf8')
+        .split('__LICENSE__').join(code).split('__USER__').join(ADMIN.username).split('__PASS__').join(ADMIN.password));
+      const outFile = path.join(os.tmpdir(), 'ide-first-run-' + process.pid + '.json');
+      const env = Object.assign({}, process.env, { IDE_SMOKE_SERVER: '127.0.0.1:' + API, IDE_SMOKE_SCRIPT: script });
+      delete env.ELECTRON_RUN_AS_NODE; delete env.IDE_SMOKE_USER; delete env.IDE_SMOKE_PASS; delete env.IDE_SMOKE_LOOKS;
+      await new Promise((resolve) => { const c = spawn(require('electron'), [ROOT, '--smoke-test=' + outFile], { cwd: ROOT, env, stdio: 'ignore', windowsHide: true }); c.on('exit', resolve); });
+      const r = JSON.parse(fs.readFileSync(outFile, 'utf8')); fs.unlinkSync(outFile); fs.unlinkSync(script);
+      if (r.scenarios) r.scenarios.results.forEach((s) => console.log('        ' + (s.ok ? 'ok   ' : 'FAIL ') + s.name + (s.ok ? (s.detail ? ' (' + s.detail + ')' : '') : ': ' + s.error + '\n             screen: ' + String(s.screen).replace(/\s+/g, ' ').slice(0, 240))));
+      if (!r.ok) throw new Error(JSON.stringify({ error: r.error, failedScenarios: r.scenarios && r.scenarios.failed }));
+      assert.strictEqual(ok(await client.request('GET', '/api/license', null, { noAuth: true })).license.role, 'advanced');
+      setupByWindow = true;
+    });
+  }
+
   await test('client: identity, first-run setup, login and live WebSocket', async () => {
     const id = await client.identity();
-    assert.strictEqual(id.setupRequired, true);
-    ok(await client.request('POST', '/api/auth/setup', { username: ADMIN.username, password: ADMIN.password, displayName: 'IDE Tester' }, { noAuth: true }), 201);
+    assert.strictEqual(id.setupRequired, !setupByWindow);
+    if (!setupByWindow) {
+      // The IDE's first-run setup through the client: an IDE session (token), not a browser cookie.
+      const s = await client.setup({ username: ADMIN.username, password: ADMIN.password, displayName: 'IDE Tester' });
+      assert.strictEqual(s.user.username, ADMIN.username); assert.ok(client.token, 'IDE session token');
+      assert.ok(s.user.roles.indexOf('system_admin') >= 0 || JSON.stringify(s.user).indexOf('system_admin') >= 0, JSON.stringify(s.user).slice(0, 300));
+      await client.logout();
+    }
+    await assert.rejects(client.setup({ username: 'second', password: ADMIN.password }), /already been completed/);
     await assert.rejects(client.login(ADMIN.username, 'wrong-password'));
     const s = await client.login(ADMIN.username, ADMIN.password);
     assert.strictEqual(s.user.username, 'admin');

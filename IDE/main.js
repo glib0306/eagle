@@ -74,7 +74,8 @@ const MAIN_ZH = {
   'Prepare offline: choose the project folder (with package-lock.json)': '离线准备：选择项目文件夹（含 package-lock.json）',
   'Import an offline pack (.zip)': '导入离线包（.zip）', 'Import an offline pack folder (.eagle-offline)': '导入离线包文件夹（.eagle-offline）',
   'Remove Node project': '删除 Node 项目', 'Remove the IDE\'s copy of this project and what was built from it?': '删除 IDE 中此项目的副本及其构建结果？',
-  'Program not found': '未找到程序'
+  'Program not found': '未找到程序',
+  'Create the first administrator on the computer Eagle Engine runs on': '请在运行 Eagle Engine 的计算机上创建第一个管理员'
 };
 const STATE_ZH = { starting: '启动中', running: '运行中', stopping: '停止中', restarting: '重启中', stopped: '已停止', paused: '已暂停' };
 function T(en) {
@@ -138,6 +139,13 @@ function registerIpc() {
     if (!secrets || !secrets.masterKey) return null;
     const r = await client.localLogin(secrets.masterKey);
     if (r) { settings.lastUser = r.user.username; saveSettings(); }
+    return r;
+  });
+  // First-run setup (no users yet): only for Eagle Engine on this computer, which accepts it only from here.
+  handle('auth:setup', async (a) => {
+    if (!isLocalHost(settings.server.host)) throw new Error(T('Create the first administrator on the computer Eagle Engine runs on'));
+    const r = await client.setup({ username: a.username, password: a.password, displayName: a.displayName, email: a.email });
+    settings.lastUser = r.user.username; saveSettings();
     return r;
   });
   handle('auth:logout', () => client.logout());
@@ -510,7 +518,7 @@ const WALK = `(async () => {
 function runSmoke() {
   const out = (o) => { fs.writeFileSync(SMOKE, JSON.stringify(o)); app.exit(o.ok ? 0 : 1); };
   const walk = !!process.env.IDE_SMOKE_USER;
-  const t = setTimeout(() => out({ ok: false, error: 'timeout' }), walk ? 1800000 : 30000);
+  const t = setTimeout(() => out({ ok: false, error: 'timeout' }), walk ? 1800000 : process.env.IDE_SMOKE_SCRIPT ? 180000 : 30000);
   const pageErrors = [];
   win.webContents.on('console-message', (e, level, message, line, source) => {
     if (level >= 3) pageErrors.push(message + ' (' + path.basename(source || '') + ':' + line + ')');
@@ -528,9 +536,10 @@ function runSmoke() {
       if (walk && process.env.IDE_SMOKE_LOOKS) await lookShots(process.env.IDE_SMOKE_LOOKS);
       if (walk) walkReport = await win.webContents.executeJavaScript(WALK);
       let scenarios = null;
-      if (walk && process.env.IDE_SMOKE_SCRIPT) {
+      // Without IDE_SMOKE_USER the script runs on the sign-in page (test/first-run-scenario.js).
+      if (process.env.IDE_SMOKE_SCRIPT) {
         win.setSize(1600, 960); win.showInactive(); // real layout, so pointer coordinates and sizes are meaningful
-        await win.webContents.executeJavaScript('document.querySelector(".etab .x") && Array.from(document.querySelectorAll(".etab .x")).forEach((b) => b.click())');
+        if (walk) await win.webContents.executeJavaScript('document.querySelector(".etab .x") && Array.from(document.querySelectorAll(".etab .x")).forEach((b) => b.click())');
         scenarios = await win.webContents.executeJavaScript(fs.readFileSync(process.env.IDE_SMOKE_SCRIPT, 'utf8'));
       }
       clearTimeout(t);

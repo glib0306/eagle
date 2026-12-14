@@ -179,6 +179,8 @@ async function main() {
     assert.strictEqual(id.body.setupRequired, true);
     const weak = await request('POST', '/api/auth/setup', { username: 'admin', password: 'short' });
     assert.strictEqual(weak.status, 400);
+    const retired = await request('POST', '/api/auth/setup', { username: 'x3admin', password: ADMIN.password, client: 'termbench' });
+    assert.strictEqual(retired.status, 400);
     const r = await request('POST', '/api/auth/setup', { username: ADMIN.username, password: ADMIN.password, displayName: 'Administrator' });
     assert.strictEqual(r.status, 201, r.text);
     const again = await request('POST', '/api/auth/setup', { username: 'x2admin', password: ADMIN.password });

@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('eagleide', {
   identity: () => invoke('server:identity'),
   login: (username, password) => invoke('auth:login', { username, password }),
   localLogin: () => invoke('auth:local'),
+  setup: (o) => invoke('auth:setup', o),
   logout: () => invoke('auth:logout'),
   authState: () => invoke('auth:state'),
   license: () => invoke('license:status'),

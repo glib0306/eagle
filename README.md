@@ -38,6 +38,8 @@ carries its own Node.js, MySQL, Python, JDK and Android toolchains.
 | `shared/web/` | UI components shared by the IDE and the runtime |
 | `QRGenerator/` | License QR code generator (separate Electron program) |
 | `tools/bin.js` | Runs tools (electron, vite, tsc) from the shared `node_modules` |
+| `user_guide.docx` | User guide: installing, administering and building with the IDE |
+| `PHD_thesis.docx`, `SCI_journal_paper.docx` | The research thesis and journal manuscript describing and evaluating the platform |
 
 ## Requirements for development
 

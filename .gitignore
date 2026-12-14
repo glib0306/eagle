@@ -33,8 +33,11 @@ IDE/server/config/my.ini
 .env
 .env.*
 
-# Personal documents and editor/assistant settings
+# Personal documents and editor/assistant settings (the three project documents are kept)
 *.docx
+!/PHD_thesis.docx
+!/SCI_journal_paper.docx
+!/user_guide.docx
 .claude/
 .vscode/
 .idea/

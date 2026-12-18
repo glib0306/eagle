@@ -21,7 +21,6 @@ const API = 3101; const CONSOLE = 3100; const WS = 3102;
 // Modbus simulator of the tests: its own port (1502 is the usual simulator port and may be taken by a running solution).
 const SIM_PORT = Number(process.env.EAGLE_TEST_MODBUS_PORT) || 1512;
 const ADMIN = { username: 'admin', password: 'Eagle#Root2026x' };
-const SIGNING_PASSPHRASE = 'Eagle#QRSign2026'; // QR Generator's signing key (QRGenerator/keys)
 const TEST_LICENSE = path.join(ROOT, 'config', 'test-server.license');
 const results = [];
 let server = null; let sim = null;
@@ -189,7 +188,7 @@ async function main() {
   console.log('\nLicense (QR code license from QR Generator)');
   const issuer = require('../../../QRGenerator/lib/issuer');
   const L = issuer.L;
-  const signKey = issuer.loadKey(SIGNING_PASSPHRASE);
+  const signKey = issuer.openKey();
   const here = L.machineId();
   const lic = (role, extra) => issuer.issue(Object.assign({ machineId: here, role, licensee: 'Test plant' }, extra || {}), signKey);
   // A code issued before the number of users was removed (it carried "users").

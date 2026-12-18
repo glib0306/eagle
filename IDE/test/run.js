@@ -19,7 +19,7 @@ const TEST_CONFIG = path.join(SERVER_ROOT, 'config', 'ide-test.json');
 // QR code license of the test Eagle Engine, signed with QR Generator's key for this computer.
 const TEST_LICENSE = TEST_CONFIG.replace(/.json$/, '.license');
 const issuer = require(path.join(__dirname, '..', '..', 'QRGenerator', 'lib', 'issuer'));
-function testLicense(role) { issuer.L.writeFile(TEST_LICENSE, issuer.issue({ machineId: issuer.L.machineId(), role, licensee: 'Test' }, issuer.loadKey('Eagle#QRSign2026')).code); }
+function testLicense(role) { issuer.L.writeFile(TEST_LICENSE, issuer.issue({ machineId: issuer.L.machineId(), role, licensee: 'Test' }, issuer.openKey()).code); }
 const API = 3251; const CONSOLE = 3250; const WSP = 3252; const MODBUS = 1513;
 const ADMIN = { username: 'admin', password: 'EagleIde#Test2026' };
 const NO_UI = process.argv.indexOf('--no-ui') >= 0;

@@ -6,18 +6,20 @@ import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { kvGet, kvSet, kvDel } from './store';
 import { get, post, deviceId, platform, newId, RUNTIME_VERSION, ApiError } from './conn';
 
-export interface Col { name: string; type: string; nullable?: boolean; primary?: boolean; autoIncrement?: boolean; label?: string; columnType?: string; default?: any }
+import type { PrintLayout } from '@shared/docprint';
+export interface Col { name: string; type: string; nullable?: boolean; primary?: boolean; autoIncrement?: boolean; label?: string; columnType?: string; default?: any; semantic?: string }
 export interface FK { column: string; table: string; refColumn: string }
 // What the data model makes the server enforce on a table (resources/rules.js publicView): computed and ledger-kept
 // columns are read-only, a ledger's rows are never changed, the state column changes only through transitions.
 export interface Transition { name: string; label?: string; from: string[]; to: string; allowed: boolean }
-export interface Behaviour { formulas: string[]; protected: string[]; ledger: boolean; states?: { column: string; initial: string; states: { name: string; label?: string; locked?: boolean }[]; transitions: Transition[] } }
-export interface TableMeta { columns: Col[]; primaryKey: string[]; foreignKeys: FK[]; complete?: boolean; lookup?: boolean; create?: boolean; edit?: boolean; delete?: boolean; behaviour?: Behaviour | null }
+export interface Behaviour { formulas: string[]; protected: string[]; ledger: boolean; totals?: string[]; print?: PrintLayout | null; states?: { column: string; initial: string; states: { name: string; label?: string; locked?: boolean }[]; transitions: Transition[]; amend?: { from: string[]; column: string | null; label?: string; allowed: boolean } } }
+export interface LinesMeta { table: string; column: string; label: string; meta: TableMeta }
+export interface TableMeta { columns: Col[]; primaryKey: string[]; foreignKeys: FK[]; complete?: boolean; lookup?: boolean; create?: boolean; edit?: boolean; delete?: boolean; behaviour?: Behaviour | null; lines?: LinesMeta[] }
 export interface ActMeta { code: string; name: string; description?: string; inputArgs: any[]; outputArgs: any[]; local?: { handler: 'data.query'; config: any; locked: boolean } }
 export interface Snapshot { app: string; version: number; serverTime: string; tables: Record<string, TableMeta & { rows: any[] }>; activities: ActMeta[] }
 export interface OutItem { seq: number; id: string; kind: 'data' | 'run'; table: string; op: string; key: any; base: any; values: any; status: 'pending' | 'conflict' | 'rejected' | 'done'; info: string | null; result: any; created: string }
 interface Meta { tables: Record<string, TableMeta>; activities: ActMeta[]; appVersion: number | null; lastSync: string | null; serverTime: string | null; nextTemp: number }
-export interface SyncReport { applied: number; conflicts: number; rejected: number; runs: number; tables: number }
+export interface SyncReport { applied: number; conflicts: number; rejected: number; runs: number; tables: number; resolved?: number }
 
 const NUMERIC = ['int', 'tinyint', 'smallint', 'mediumint', 'bigint', 'decimal', 'float', 'double', 'numeric', 'year', 'bit'];
 const TEXTUAL = ['varchar', 'char', 'text', 'tinytext', 'mediumtext', 'longtext', 'enum', 'set'];
@@ -448,7 +450,9 @@ export class LocalDb {
           if (res.status === 'applied') {
             report.applied++;
             if (it.op === 'insert') this.replaceTemp(it.table, it.key, res.row);
-            else if (it.op === 'update' && res.row && this.meta.tables[it.table]) this.writeRow(it.table, this.meta.tables[it.table], res.row);
+            // Resolved by the application's conflict policy: the row as the server now has it (also a delete the server refused).
+            else if ((it.op === 'update' || it.op === 'delete') && res.row && this.meta.tables[it.table]) this.writeRow(it.table, this.meta.tables[it.table], res.row);
+            if (res.resolved) report.resolved = (report.resolved || 0) + 1;
             this.dropOut(it.seq);
           } else if (res.status === 'conflict') {
             report.conflicts++; this.setOut(it.seq, { status: 'conflict', info: res.reason || 'Changed on the server', result: res.row || null });

@@ -1,6 +1,7 @@
 // Report designer: banded layout (page header, report header, detail, report footer, page footer) over a
 // BizDB data source (detail rows or grouped summary), parameters, fields, groups with subtotals, sorting;
-// live preview; PDF (page size, margins, repeating page header / footer with page numbers) and CSV output.
+// pivot table; live preview; PDF (page size, margins, repeating page header / footer with page numbers), Excel and CSV output.
+// Reports can also run on a schedule (Operate › Report Schedules).
 import { useCallback, useEffect, useState } from 'react';
 import { bridge, get, post } from '../api';
 import { useWs, useLoad } from '../store';
@@ -9,6 +10,7 @@ import { Icon } from '@shared/icons';
 import { DesignerProps } from './index';
 import { csvCell } from '../lib/text';
 
+import { PIVOT_FNS } from '@shared/pivot';
 import { RCol, Filter, Param, BandId, SIZES, PAGE_W, bandsOf, isSummary, paramValue, subst as substOf, reportQuery, availableFields, reportColumns, reportHtml } from '@shared/report';
 
 const BAND_LABELS: Record<BandId, string> = { pageHeader: 'Page Header', reportHeader: 'Report Header', detail: 'Detail', reportFooter: 'Report Footer', pageFooter: 'Page Footer' };
@@ -31,6 +33,8 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
   const setBandProps = (id: BandId, p: any) => set({ bands: Object.assign({}, bands, { [id]: Object.assign({}, bands[id], p) }) });
   const page = Object.assign({ size: 'A4', margins: { top: 12, bottom: 12, left: 12, right: 12 } }, content.page);
   const group = content.group || { field: '', subtotals: true };
+  const pivot = content.pivot || { rows: '', cols: '', value: '', fn: 'sum', totals: true };
+  const setPivot = (p: any) => set({ pivot: Object.assign({}, pivot, p) });
   useEffect(() => { if (src.table) get<any>('/data/tables/' + src.table).then((d) => setCols(d.columns)).catch(() => setCols([])); else setCols([]); }, [src.table]);
 
   // Parameter values: preview inputs, else defaults. {{name}} in filters and header/footer lines is replaced.
@@ -59,6 +63,13 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
       pageHeader: bands.pageHeader.visible ? subst(bands.pageHeader.text) : '', pageFooter: bands.pageFooter.visible ? subst(bands.pageFooter.text) : '', pageNumbers: bands.pageFooter.visible && bands.pageFooter.pageNumbers });
     if (r.saved) ws.log('success', res.code, 'PDF saved to ' + r.path);
   });
+  // Excel workbook made by Eagle Engine: the report table (groups, subtotals, totals) and the pivot on its own sheet.
+  const excel = () => run('Excel', async () => {
+    if (!src.table) throw new Error('Nothing to export: choose a data source first');
+    const r = await post<{ name: string; base64: string; rows: number; more: boolean }>('/reports/export', { content, title: res.name, params: pv, format: 'xlsx' });
+    const saved = await bridge.saveFile({ defaultName: r.name, content: r.base64, base64: true, filters: [{ name: 'Excel workbook', extensions: ['xlsx'] }] });
+    if (saved.saved) ws.log('success', res.code, 'Excel workbook saved to ' + saved.path + ' (' + r.rows + ' row(s)' + (r.more ? ', the row limit was reached' : '') + ')');
+  });
   const csv = () => {
     if (!data) return;
     const q = (v: any) => csvCell(fmtValue(v));
@@ -84,7 +95,8 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
     { icon: 'layers', label: 'Group', run: () => setTab('groups') },
     { icon: 'eye', label: 'Preview', run: () => setTab('preview') },
     { icon: 'file', label: 'PDF', disabled: !data, run: pdf },
-    { icon: 'download', label: 'CSV', disabled: !data, run: csv }
+    { icon: 'download', label: 'CSV', disabled: !data, run: csv },
+    { icon: 'table', label: 'Excel', disabled: !data, run: excel }
   ] }] }), [readOnly, band, JSON.stringify(bands), params.length, !!data, chart.type]);
 
   const colNames = cols.map((c) => c.name);
@@ -174,7 +186,7 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
   return (
     <div className="designer-body">
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'design', label: 'Design', icon: 'edit' }, { id: 'source', label: 'Data Source', icon: 'db' }, { id: 'params', label: 'Parameters (' + params.length + ')', icon: 'sliders' }, { id: 'fields', label: 'Fields', icon: 'list' }, { id: 'groups', label: 'Groups', icon: 'layers' }, { id: 'sort', label: 'Sorting', icon: 'sort' }, { id: 'preview', label: 'Preview', icon: 'eye' }]}
-        right={<><Btn small icon="refresh" onClick={query}>Refresh</Btn><Btn small icon="download" disabled={!data} onClick={csv}>CSV</Btn><Btn small kind="primary" icon="file" busy={busy === 'PDF'} disabled={!data} onClick={pdf}>Export PDF</Btn></>} />
+        right={<><Btn small icon="refresh" onClick={query}>Refresh</Btn><Btn small icon="download" disabled={!data} onClick={csv}>CSV</Btn><Btn small icon="table" busy={busy === 'Excel'} disabled={!data} onClick={excel}>Excel</Btn><Btn small kind="primary" icon="file" busy={busy === 'PDF'} disabled={!data} onClick={pdf}>Export PDF</Btn></>} />
       {err ? <ErrorBox error={err} /> : null}
       {tab === 'design' ? <div className="report-layout2">{designer}{props}</div> : null}
       {tab === 'source' ? (
@@ -268,6 +280,18 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
               <Field label="Subtotals"><Toggle value={group.subtotals !== false} disabled={readOnly} onValue={(v) => set({ group: Object.assign({}, group, { subtotals: v }) })} /></Field>
             </div>
             {group.field && src.orderBy !== group.field ? <p className="dim small"><Icon name="alert" size={13} className="c-yellow" /> Sort by {group.field} (Sorting) to keep each group together.</p> : null}
+          </Panel>
+          <Panel title="Pivot table" icon="grid">
+            <p className="dim small">A cross tab of the report rows: one row per value of Rows, one column per value of Columns, and the chosen value summed, counted, averaged or its minimum / maximum. It prints below the report (or instead of it) and is a sheet of its own in Excel.</p>
+            <div className="form-grid">
+              <Field label="Rows"><Select value={pivot.rows || ''} disabled={readOnly} placeholder="(no pivot)" onValue={(v) => setPivot({ rows: v })} options={available} /></Field>
+              <Field label="Columns"><Select value={pivot.cols || ''} disabled={readOnly || !pivot.rows} placeholder="(one column)" onValue={(v) => setPivot({ cols: v })} options={available.filter((f) => f !== pivot.rows)} /></Field>
+              <Field label="Value"><Select value={pivot.value || ''} disabled={readOnly || !pivot.rows} placeholder="(count rows)" onValue={(v) => setPivot({ value: v, fn: v ? pivot.fn || 'sum' : 'count' })} options={available} /></Field>
+              <Field label="Function"><Select value={pivot.value ? pivot.fn || 'sum' : 'count'} disabled={readOnly || !pivot.rows || !pivot.value} onValue={(v) => setPivot({ fn: v })} options={PIVOT_FNS} /></Field>
+              <Field label="Totals"><Toggle value={pivot.totals !== false} disabled={readOnly || !pivot.rows} onValue={(v) => setPivot({ totals: v })} /></Field>
+              <Field label="Pivot only" hint="Print the pivot instead of the detail table"><Toggle value={!!pivot.only} disabled={readOnly || !pivot.rows} onValue={(v) => setPivot({ only: v })} /></Field>
+            </div>
+            {pivot.rows ? <div className="row gap"><Btn small icon="eye" onClick={() => setTab('preview')}>Preview</Btn><Btn small icon="trash" disabled={readOnly} onClick={() => set({ pivot: undefined })}>Remove Pivot</Btn></div> : null}
           </Panel>
         </div></div>
       ) : null}

@@ -17,7 +17,7 @@
     "noEmit": true,
     "types": [],
     "baseUrl": ".",
-    "paths": { "@shared/*": ["../../../shared/web/*"], "@kpi": ["../src/iso/kpi22400.js"] }
+    "paths": { "@shared/*": ["../../../shared/web/*"], "@kpi": ["../src/iso/kpi22400.js"], "@expression": ["../src/ecu/expression.js"] }
   },
   "include": ["src"]
 }

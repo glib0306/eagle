@@ -24,11 +24,12 @@ async function iso27001() {
   const c = (...a) => out.push(check(S, ...a));
 
   // A.5.15 Access control, A.5.18 Access rights
-  const roles = await db.query('SELECT r.code, r.name, COUNT(ur.user_id) AS users FROM roles r LEFT JOIN user_roles ur ON ur.role_id = r.id WHERE r.is_active = 1 GROUP BY r.id ORDER BY r.code');
-  const noRole = num((await db.one('SELECT COUNT(*) AS n FROM users u WHERE u.is_active = 1 AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)')).n);
+  const ER = require('../security/roles-sql').EFFECTIVE_ROLES;
+  const roles = await db.query('SELECT r.code, r.name, COUNT(ur.user_id) AS users FROM roles r LEFT JOIN ' + ER + ' ur ON ur.role_id = r.id WHERE r.is_active = 1 GROUP BY r.id ORDER BY r.code');
+  const noRole = num((await db.one('SELECT COUNT(*) AS n FROM users u WHERE u.is_active = 1 AND NOT EXISTS (SELECT 1 FROM ' + ER + ' ur WHERE ur.user_id = u.id)')).n);
   c('A.5.15', 'access-control', 'Role-based access control', roles.length ? 'pass' : 'fail',
     roles.length + ' active role(s); permissions are checked on every request' + (noRole ? '; ' + noRole + ' active user(s) have no role' : ''), { roles: roles.map((r) => ({ code: r.code, users: num(r.users) })), usersWithoutRole: noRole });
-  const admins = num((await db.one("SELECT COUNT(DISTINCT u.id) AS n FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id WHERE r.code = 'system_admin' AND u.is_active = 1")).n);
+  const admins = num((await db.one("SELECT COUNT(DISTINCT u.id) AS n FROM users u JOIN " + ER + " ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id WHERE r.code = 'system_admin' AND u.is_active = 1")).n);
   c('A.8.2', 'privileged-access', 'Privileged access rights', admins === 0 ? 'fail' : admins > 3 ? 'warn' : 'pass',
     admins + ' active System Administrator(s)' + (admins > 3 ? '; keep privileged accounts to the few who need them' : ''), { systemAdministrators: admins });
   const review = await db.one("SELECT created_at, username FROM audit_log WHERE action = 'iso.access.review' ORDER BY id DESC LIMIT 1");

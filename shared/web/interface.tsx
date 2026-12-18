@@ -7,6 +7,7 @@ import { Icon } from './icons';
 import { fmtValue, getPath, setPath } from './form';
 import { BarChart } from './charts';
 import { compute as computeKpi, KPI_LIST } from '@kpi';
+import * as expr from '@expression';
 
 export interface Control {
   id: string; type: string; x: number; y: number; w: number; h: number;
@@ -22,6 +23,13 @@ export interface Control {
   // ISO 22400 KPI control: the indicator, where each input comes from (mapping: input -> 'sum:column', 'avg:column',
   // 'count:*', 'min:column', 'max:column' or 'value:480'), and the target it is measured against.
   kpi?: string; target?: number;
+  // Behaviour: shown only while the condition holds (expression over the page's variables); when the value of an input
+  // changes: variables set from expressions and / or an activity run (its input from mapping, its result kept in resultTo).
+  visibleIf?: string; change?: { assign?: Record<string, string>; activity?: string; mapping?: Record<string, string>; resultTo?: string };
+  // upload: accepted file types (e.g. image/*, .pdf); table: the search control's variable and the columns it searches.
+  accept?: string; searchVar?: string; searchFields?: string;
+  // component: the reusable component (an interface of kind component) drawn here; bind is then the prefix of its variables.
+  component?: string;
 }
 
 // ---------------------------------------------------------------- ISO 22400-2 KPIs
@@ -49,7 +57,50 @@ export function kpiText(r: { value: number | null; percent: number | null }): st
 }
 
 // Controls whose value is a variable the user edits.
-export const INPUT_TYPES = ['text', 'number', 'date', 'select', 'checkbox', 'textarea', 'radio', 'switch'];
+export const INPUT_TYPES = ['text', 'number', 'date', 'select', 'checkbox', 'textarea', 'radio', 'switch', 'tabs', 'upload', 'signature', 'search'];
+// Whether a control is shown: not hidden, and its condition (if any) holds for the variables (a condition that cannot
+// be evaluated shows the control, so a page is never left empty by a mistake).
+export function visibleWith(c: Control, vars: any): boolean {
+  if (c.hidden) return false;
+  if (!c.visibleIf || !String(c.visibleIf).trim()) return true;
+  try { return !!expr.evaluate(String(c.visibleIf), Object.assign({}, vars, { vars })); } catch (e) { return true; }
+}
+// Reusable components: a control of type component stands for the controls of a component (an interface of kind
+// component), moved to where it is placed. With a prefix (the control's bind) the component's variables become
+// prefix.variable, so the same component can be used twice on a page. Components may use other components (5 deep).
+export function componentCodes(controls: Control[]): string[] {
+  return (controls || []).filter((c) => c.type === 'component' && c.component).map((c) => c.component as string);
+}
+export function expandControls(controls: Control[], lib: Record<string, any>, depth?: number, stack?: string[]): Control[] {
+  const d = depth || 0; const st = stack || [];
+  const out: Control[] = [];
+  (controls || []).forEach((c) => {
+    if (c.type !== 'component') { out.push(c); return; }
+    const code = c.component || '';
+    const def = code ? lib[code] : null;
+    if (!def || d >= 5 || st.indexOf(code) >= 0) { out.push(Object.assign({}, c, { type: 'label', text: 'Component ' + (code || '?') + ' is not available' })); return; }
+    const pre = c.bind ? c.bind + '.' : '';
+    expandControls(def.controls || [], lib, d + 1, st.concat([code])).forEach((k) => {
+      const n: Control = Object.assign({}, k, { id: c.id + '__' + k.id, x: c.x + k.x, y: c.y + k.y });
+      if (pre) {
+        if (k.bind) n.bind = pre + k.bind;
+        if (k.resultTo) n.resultTo = pre + k.resultTo;
+        if (k.searchVar) n.searchVar = pre + k.searchVar;
+        if (k.variable) n.variable = pre + k.variable;
+        if (k.mapping) { const m: Record<string, string> = {}; Object.keys(k.mapping).forEach((x) => { m[x] = pre + (k.mapping as any)[x]; }); n.mapping = m; }
+      }
+      if (c.hidden) n.hidden = true;
+      if (c.visibleIf && String(c.visibleIf).trim()) n.visibleIf = k.visibleIf && String(k.visibleIf).trim() ? '(' + c.visibleIf + ') && (' + k.visibleIf + ')' : c.visibleIf;
+      out.push(n);
+    });
+  });
+  return out;
+}
+// The content with its components replaced by their controls (content.components: code -> component content).
+export function expandComponents(content: any): any {
+  if (!content || !(content.controls || []).some((c: Control) => c.type === 'component')) return content;
+  return Object.assign({}, content, { controls: expandControls(content.controls, content.components || {}) });
+}
 // Controls that hold other controls: everything drawn inside one belongs to it (and moves and reflows with it).
 export const CONTAINER_TYPES = ['box', 'card', 'hero'];
 
@@ -128,7 +179,7 @@ export function pageStyle(content: any): React.CSSProperties {
 export interface InterfaceSource {
   // Aggregate query ({ table, fields, groupBy, aggregates, filters, orderBy, limit }) as Eagle Engine's /data/query.
   query(spec: any): Promise<{ items: any[] }>;
-  rows(table: string, o: { limit: number; offset: number }): Promise<{ items: any[]; total: number }>;
+  rows(table: string, o: { limit: number; offset: number; filters?: any[] }): Promise<{ items: any[]; total: number }>;
   run(activity: string, input: any): Promise<{ status: string; output?: any; error?: string | null }>;
 }
 
@@ -265,6 +316,15 @@ export function ControlView({ c, design, value, onValue, run, children }: { c: C
     }
     case 'button': return <button className={'ctl-button' + (run && run.busy === c.id ? ' busy' : '')} style={surfaceStyle(c)} disabled={design || (run && !!run.busy)} onClick={() => run && run.click(c)}>{run && run.busy === c.id ? <span className="spin" /> : c.icon ? <Icon name={c.icon} size={16} /> : null}{c.label || 'Button'}</button>;
     case 'divider': return <hr className="ctl-divider" />;
+    case 'tabs': {
+      const tabs = String(c.options || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const cur = value || c.default || tabs[0] || '';
+      return <div className="ctl-tabs">{tabs.map((t) => <button key={t} type="button" className={cur === t ? 'on' : ''} disabled={design} onClick={() => onValue && onValue(t)}>{t}</button>)}</div>;
+    }
+    case 'upload': return <label className="ctl-field">{label}<UploadInput c={c} value={value} onValue={onValue} disabled={!!dis} /></label>;
+    case 'signature': return <div className="ctl-field fill">{label}<SignaturePad value={value} onValue={onValue} disabled={!!dis} /></div>;
+    case 'search': return <label className="ctl-field ctl-search">{label}<SearchInput value={value} placeholder={c.placeholder || 'Search'} onValue={onValue} disabled={!!dis} /></label>;
+    case 'component': return <div className="ctl-component">{children || <div className="ctl-table-ph"><Icon name="layers" size={22} /><span>{c.component || 'choose a component'}</span></div>}</div>;
     case 'box': return <fieldset className="ctl-box"><legend>{c.label}</legend>{children}</fieldset>;
     case 'table': return run ? <RuntimeTable c={c} run={run} /> : <div className="ctl-table-ph"><Icon name="table" size={22} /><span>{c.label}</span><small>{c.source === 'variable' ? 'from ' + (c.variable || '?') : c.table ? 'app_' + c.table : 'choose a table'}</small></div>;
     case 'chart': return run ? <RuntimeChart c={c} run={run} /> : <div className="ctl-table-ph"><Icon name="chart" size={22} /><span>{c.label}</span><small>{c.chart} · {c.agg}({c.yField || '*'}) by {c.xField || '?'} · {c.table || 'choose a table'}</small></div>;
@@ -275,6 +335,47 @@ export function ControlView({ c, design, value, onValue, run, children }: { c: C
 }
 
 const errText = (e: any) => (e && e.message) || String(e);
+
+// A file chosen on the device, kept as { name, mime, size, data (base64) }; pictures are shown.
+function UploadInput({ c, value, onValue, disabled }: { c: Control; value: any; onValue?: (v: any) => void; disabled: boolean }) {
+  const [err, setErr] = useState<string | null>(null);
+  const pick = (f: File | null) => {
+    setErr(null);
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { setErr('The file is larger than 5 MB'); return; }
+    const r = new FileReader();
+    r.onload = () => { const s = String(r.result || ''); onValue && onValue({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, data: s.slice(s.indexOf(',') + 1) }); };
+    r.onerror = () => setErr('The file cannot be read');
+    r.readAsDataURL(f);
+  };
+  const v = value && typeof value === 'object' ? value : null;
+  return <div className="ctl-upload">
+    <input type="file" accept={c.accept || undefined} disabled={disabled} onChange={(e) => pick(e.target.files && e.target.files[0] ? e.target.files[0] : null)} />
+    {v ? <div className="ctl-upload-file">{/^image\//.test(v.mime || '') ? <img src={'data:' + v.mime + ';base64,' + v.data} alt={v.name} /> : <Icon name="file" size={16} />}<span>{v.name}</span><small>{Math.round((v.size || 0) / 1024)} KB</small>{!disabled ? <button type="button" className="x" onClick={() => onValue && onValue(null)}><Icon name="x" size={12} /></button> : null}</div> : null}
+    {err ? <div className="ctl-err">{err}</div> : null}
+  </div>;
+}
+
+// A signature drawn with a finger, pen or mouse, kept as a PNG image (base64).
+function SignaturePad({ value, onValue, disabled }: { value: any; onValue?: (v: any) => void; disabled: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const last = useRef<{ x: number; y: number } | null>(null);
+  const inked = useRef(false);
+  const pos = (e: React.PointerEvent) => { const r = ref.current!.getBoundingClientRect(); return { x: (e.clientX - r.left) * (ref.current!.width / r.width), y: (e.clientY - r.top) * (ref.current!.height / r.height) }; };
+  const down = (e: React.PointerEvent) => { if (disabled) return; e.preventDefault(); last.current = pos(e); };
+  const move = (e: React.PointerEvent) => { if (!last.current || disabled) return; const g = ref.current!.getContext('2d')!; const p = pos(e); g.strokeStyle = '#0b2a66'; g.lineWidth = 2.5; g.lineCap = 'round'; g.beginPath(); g.moveTo(last.current.x, last.current.y); g.lineTo(p.x, p.y); g.stroke(); last.current = p; inked.current = true; };
+  const up = () => { if (!last.current) return; last.current = null; if (inked.current && onValue) { const u = ref.current!.toDataURL('image/png'); onValue(u.slice(u.indexOf(',') + 1)); } };
+  const clear = () => { const g = ref.current && ref.current.getContext('2d'); if (g) g.clearRect(0, 0, ref.current!.width, ref.current!.height); inked.current = false; onValue && onValue(''); };
+  if (value && !inked.current) return <div className="ctl-sig"><img src={'data:image/png;base64,' + value} alt="signature" />{!disabled ? <button type="button" className="ctl-sig-clear" onClick={() => onValue && onValue('')}>Sign again</button> : null}</div>;
+  return <div className="ctl-sig"><canvas ref={ref} width={480} height={160} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={up} />{!disabled ? <button type="button" className="ctl-sig-clear" onClick={clear}>Clear</button> : null}</div>;
+}
+
+// Search text, passed on after a short pause (tables with this search control refresh with it).
+function SearchInput({ value, placeholder, onValue, disabled }: { value: any; placeholder: string; onValue?: (v: any) => void; disabled: boolean }) {
+  const [t, setT] = useState(value || '');
+  useEffect(() => { const h = setTimeout(() => { if ((value || '') !== t && onValue) onValue(t); }, 300); return () => clearTimeout(h); }, [t]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="ctl-search-box"><Icon name="search" size={14} /><input value={t} placeholder={placeholder} disabled={disabled} onChange={(e) => setT(e.target.value)} />{t ? <button type="button" className="x" onClick={() => setT('')}><Icon name="x" size={12} /></button> : null}</div>;
+}
 // Kept here (not from ./ui) so the module has no dependency on any one application's api or store.
 function ErrorBox({ error }: { error: string }) { return <div className="error-box"><Icon name="alert" size={16} />{error}</div>; }
 function Empty({ icon, children }: { icon?: string; children: React.ReactNode }) { return <div className="empty">{icon ? <Icon name={icon} size={30} /> : null}<div>{children}</div></div>; }
@@ -282,8 +383,9 @@ function Empty({ icon, children }: { icon?: string; children: React.ReactNode })
 // A live form, page or dashboard. onLog receives what happens (the IDE shows it in its Output panel).
 // viewWidth: the screen width to show (the designer's tablet and phone preview); otherwise a responsive page
 // measures the space it is given.
-export function InterfaceRuntime({ content, kind, source, onLog, debug, onResult, viewWidth }: { content: any; kind: string; source: InterfaceSource; onLog?(level: 'info' | 'error' | 'success', text: string): void; debug?: boolean; onResult?(activity: string, output: any): void; viewWidth?: number }) {
+export function InterfaceRuntime({ content: rawContent, kind, source, onLog, debug, onResult, viewWidth }: { content: any; kind: string; source: InterfaceSource; onLog?(level: 'info' | 'error' | 'success', text: string): void; debug?: boolean; onResult?(activity: string, output: any): void; viewWidth?: number }) {
   const log = onLog || (() => undefined);
+  const content = useMemo(() => expandComponents(rawContent), [rawContent]);
   const host = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState(0);
   useEffect(() => {
@@ -368,17 +470,31 @@ export function InterfaceRuntime({ content, kind, source, onLog, debug, onResult
   const width = content.width || 800;
   const avail = viewWidth || measured;
   const flow = !!content.responsive && avail > 0 && avail < width;
+  // A new value of an input; then its change behaviour: assignments (evaluated with the new value) and an activity.
+  const changed = (c: Control, v: any) => {
+    if (!c.bind) return;
+    let nv = setPath(vars, c.bind, v);
+    const ch = c.change;
+    if (ch && ch.assign) Object.keys(ch.assign).forEach((k) => { try { nv = setPath(nv, k, expr.evaluate(String(ch.assign![k]), Object.assign({}, nv, { vars: nv, value: v }))); } catch (e) { log('error', c.id + ' change ' + k + ': ' + errText(e)); } });
+    setVars(nv);
+    if (ch && ch.activity) {
+      const m = ch.mapping || {};
+      const input = Object.keys(m).length ? Object.keys(m).reduce((o: any, k) => { o[k] = getPath(nv, m[k]); return o; }, {}) : Object.assign({}, nv);
+      runActivity(ch.activity, input, ch.resultTo || 'result', c);
+    }
+  };
+  const shown = controls.filter((c) => visibleWith(c, vars));
   const draw = (c: Control, children: React.ReactNode | null, place: React.CSSProperties) => (
     <div key={c.id} className={'ui-ctl t-' + c.type + (c.anim ? ' ui-anim-' + c.anim : '') + (c.className ? ' ' + c.className : '')} style={Object.assign({}, place, ctlStyle(c))}>
-      <ControlView c={c} run={api} value={c.bind ? getPath(vars, c.bind) : undefined} onValue={(v) => c.bind && api.setVar(c.bind, v)}>{children}</ControlView>
+      <ControlView c={c} run={api} value={c.bind ? getPath(vars, c.bind) : undefined} onValue={(v) => changed(c, v)}>{children}</ControlView>
     </div>
   );
   return (
     <div className={'ui-runtime' + (content.responsive ? ' responsive' : '')} ref={host}>
       {content.css ? <style>{scopeCss(content.css, scope)}</style> : null}
       <div className={'ui-canvas run theme-' + (content.theme || 'eagle') + (themeOf(content) ? ' themed' : '') + (flow ? ' flow' : '') + ' ' + scope} style={Object.assign(flow ? { width: avail } : { width, height: content.height || 500 }, pageStyle(content))}>
-        {flow ? <FlowView rows={flowLayout(controls, width)} ratio={avail / width} draw={draw} />
-          : controls.filter((c) => !c.hidden).map((c) => draw(c, null, { left: c.x, top: c.y, width: c.w, height: c.h }))}
+        {flow ? <FlowView rows={flowLayout(shown, width)} ratio={avail / width} draw={draw} />
+          : shown.map((c) => draw(c, null, { left: c.x, top: c.y, width: c.w, height: c.h }))}
       </div>
       {msg ? <div className={'ui-msg ' + msg.level}>{msg.text}</div> : null}
       {debug ? <details className="ui-vars"><summary>Variables</summary><pre className="code-view">{JSON.stringify(vars, null, 2)}</pre></details> : null}
@@ -396,10 +512,15 @@ function RuntimeTable({ c, run }: { c: Control; run: RuntimeApi }) {
   const fromVar = c.source === 'variable';
   const varRows = fromVar ? asRows(run.get(c.variable || '')) : null;
   const [total, setTotal] = useState(0);
+  // A search control's text (searchVar) finds rows whose search columns contain it.
+  const q = c.searchVar ? String(run.get(c.searchVar) || '').trim() : '';
+  const searchCols = String(c.searchFields || c.columns || '').split(',').map((s) => s.trim()).filter(Boolean);
+  useEffect(() => { setPage(0); }, [q]);
   useEffect(() => {
     if (fromVar || !c.table) return;
-    run.source.rows(c.table, { limit: size, offset: page * size }).then((r) => { setRows(r.items); setTotal(r.total); setErr(null); }).catch((e) => setErr(errText(e)));
-  }, [c.table, page, size, run.tick, fromVar]); // eslint-disable-line react-hooks/exhaustive-deps
+    const filters = q && searchCols.length ? [{ or: searchCols.map((col) => ({ column: col, op: 'like', value: '%' + q + '%' })) }] : undefined;
+    run.source.rows(c.table, { limit: size, offset: page * size, filters }).then((r) => { setRows(r.items); setTotal(r.total); setErr(null); }).catch((e) => setErr(errText(e)));
+  }, [c.table, page, size, run.tick, fromVar, q]); // eslint-disable-line react-hooks/exhaustive-deps
   const data = fromVar ? varRows!.slice(page * size, page * size + size) : rows;
   const count = fromVar ? varRows!.length : total;
   const cols = c.columns ? c.columns.split(',').map((s) => s.trim()).filter(Boolean) : Object.keys(data[0] || {});

@@ -54,7 +54,7 @@ export function ActivityScreen({ src, screen }: { src: AppSource; screen: Screen
   );
 }
 
-interface Task { id: number; taskNo: string; kind: 'activity' | 'approval' | 'manual'; title: string; description: string | null; activityCode: string | null; activityName: string | null; input: any; priority: string; status: string; dueAt: string | null; createdBy: string; createdAt: string; output: any; decision: string | null; comment: string | null }
+interface Task { id: number; taskNo: string; kind: 'activity' | 'approval' | 'manual'; title: string; description: string | null; activityCode: string | null; activityName: string | null; input: any; priority: string; status: string; dueAt: string | null; escalatedAt?: string | null; createdBy: string; createdAt: string; output: any; decision: string | null; comment: string | null }
 
 export function TasksScreen() {
   const [scope, setScope] = useState('open');
@@ -75,7 +75,7 @@ export function TasksScreen() {
         <ErrorBox error={list.error} />
         {(list.data ? list.data.items : []).map((t) => (
           <button key={t.id} className={'list-item' + (cur && cur.id === t.id ? ' on' : '')} onClick={() => { setCur(t); setErr(null); }}>
-            <b>{t.title}</b><small>{t.taskNo} · {t.kind}{t.dueAt ? ' · due ' + fmtTime(t.dueAt) : ''}</small><span className={'pill ' + t.priority}>{t.priority}</span>
+            <b>{t.title}</b><small>{t.taskNo} · {t.kind}{t.dueAt ? ' · due ' + fmtTime(t.dueAt) : ''}</small><span className={'pill ' + t.priority}>{t.priority}</span>{t.escalatedAt ? <span className="pill escalated" title={'Escalated ' + fmtTime(t.escalatedAt)}>escalated</span> : null}
           </button>
         ))}
         {list.data && !list.data.items.length ? <Empty icon="check">{scope === 'open' ? 'Nothing to do' : 'No finished tasks'}</Empty> : null}

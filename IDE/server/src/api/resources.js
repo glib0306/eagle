@@ -11,8 +11,19 @@ const ecu = require('../ecu/ecu');
 const datamodel = require('../resources/datamodel');
 const appdata = require('../resources/appdata');
 const apps = require('../resources/apps');
+const decisions = require('../resources/decisions');
+const dmn = require('../ecu/dmn');
+const plugins = require('../resources/plugins');
+
+// Plugins run code on Eagle Engine: saving one needs the right to write Business Scripts too, and a prefix is one plugin's.
+async function checkPlugin(kind, content, code, user) {
+  if (kind !== 'plugin') return;
+  if (!auth.can(user, 'scripts.manage')) throw new HttpError(403, 'Plugins run code: saving one needs permission scripts.manage');
+  const other = content && content.prefix ? await plugins.prefixOwner(content.prefix, code) : null;
+  if (other) throw conflict('Prefix ' + content.prefix + ' belongs to plugin ' + other);
+}
 const { KINDS, validateContent } = require('../resources/kinds');
-const { CODE_RE, DOMAINS, checkProject } = require('../packages/manager');
+const { CODE_RE, DOMAINS, checkProject, rebuild, installOrder } = require('../packages/manager');
 const { wrap, badRequest, notFound, conflict, HttpError } = require('../core/errors');
 
 const r = express.Router();
@@ -29,6 +40,18 @@ function present(row, withContent) {
     createdAt: row.created_at, updatedAt: row.updated_at
   };
   if (withContent) o.content = db.parse(row.content, {});
+  if (row.base_content !== null && row.base_content !== undefined) o.extended = true;
+  return o;
+}
+
+// One resource for editing: its own content. When packages extend it, also the result they make and who they are.
+async function presentForEdit(row) {
+  const o = present(row, true);
+  if (!o.extended) return o;
+  o.content = db.parse(row.base_content, {});
+  o.effectiveContent = db.parse(row.content, {});
+  o.extensions = (await db.query('SELECT package_name AS packageName, description, ops FROM business_resource_extensions WHERE kind = ? AND code = ? ORDER BY package_name', [row.kind, row.code]))
+    .map((e) => ({ packageName: e.packageName, description: e.description || '', steps: db.parse(e.ops, []).length }));
   return o;
 }
 
@@ -40,7 +63,7 @@ async function load(id) {
   return row;
 }
 
-function fields(b, kind) {
+function fields(b, kind, code) {
   const o = {
     name: String(b.name || '').trim().slice(0, 191),
     description: b.description ? String(b.description).slice(0, 5000) : null,
@@ -49,7 +72,7 @@ function fields(b, kind) {
   };
   if (!o.name) throw badRequest('Name is required');
   if (DOMAINS.indexOf(o.domain) < 0) throw badRequest('Invalid domain');
-  const errors = validateContent(kind, b.content);
+  const errors = validateContent(kind, b.content, code);
   if (errors.length) throw badRequest('The ' + kind + ' is not valid', errors);
   o.content = JSON.stringify(b.content);
   if (o.content.length > MAX_CONTENT) throw badRequest('Content is larger than 4 MB');
@@ -74,7 +97,42 @@ r.get('/resources', P('projects.view'), wrap(async (req, res) => {
 }));
 
 r.get('/resources/:id(\\d+)', P('projects.view'), wrap(async (req, res) => {
-  res.json(present(await load(req.params.id), true));
+  res.json(await presentForEdit(await load(req.params.id)));
+}));
+
+// Decision tables (kind "decision"): run one on a context, and DMN 1.3 interchange (Camunda / Axelor modelers).
+r.post('/decisions/:code/evaluate', P('projects.view'), wrap(async (req, res) => {
+  const context = (req.body || {}).context || {};
+  if (typeof context !== 'object' || Array.isArray(context)) throw badRequest('context must be an object');
+  try { res.json(await decisions.evaluate(req.params.code, context)); }
+  catch (e) { if (e.status === 404) throw notFound('Decision table ' + req.params.code); throw badRequest(e.message); }
+}));
+
+r.post('/decisions/evaluate', P('projects.view'), (req, res) => {
+  const b = req.body || {};
+  try { res.json(dmn.evaluate(b.content, b.context || {})); } catch (e) { throw badRequest(e.message); }
+});
+
+r.post('/decisions/from-dmn', P('projects.view'), (req, res) => {
+  const text = (req.body || {}).xml;
+  if (typeof text !== 'string' || !text.trim()) throw badRequest('Send the DMN file as xml');
+  let out;
+  try { out = dmn.importDmn(text); } catch (e) { throw badRequest('Not a DMN file: ' + e.message); }
+  res.json(Object.assign(out, { errors: dmn.validate(out.content) }));
+});
+
+r.post('/decisions/to-dmn', P('projects.view'), (req, res) => {
+  const b = req.body || {};
+  const errors = dmn.validate(b.content);
+  if (errors.length) throw badRequest('The decision table has errors', errors);
+  res.json({ xml: dmn.exportDmn(b.content, { decisionId: b.code || 'Decision_1', name: b.name || b.code || '' }) });
+});
+
+r.get('/resources/:id(\\d+)/dmn', P('projects.view'), wrap(async (req, res) => {
+  const row = await load(req.params.id);
+  if (row.kind !== 'decision') throw badRequest(row.code + ' is not a decision table');
+  res.type('application/xml').set('Content-Disposition', 'attachment; filename="' + row.code + '.dmn"')
+    .send(dmn.exportDmn(db.parse(row.content, {}), { decisionId: row.code, name: row.name || row.code }));
 }));
 
 r.post('/resources', P('projects.manage'), wrap(async (req, res) => {
@@ -83,8 +141,9 @@ r.post('/resources', P('projects.manage'), wrap(async (req, res) => {
   if (KINDS.indexOf(kind) < 0) throw badRequest('Kind must be one of ' + KINDS.join(', '));
   const code = String(b.code || '').trim();
   if (!CODE_RE.test(code)) throw badRequest('Code must start with a letter and contain only letters, digits, _ . -');
-  const o = fields(b, kind);
+  const o = fields(b, kind, b.code);
   checkAppRights(kind, b.content, req.user);
+  await checkPlugin(kind, b.content, code, req.user);
   await checkProject(o.projectId);
   let id;
   try {
@@ -96,6 +155,7 @@ r.post('/resources', P('projects.manage'), wrap(async (req, res) => {
     });
   } catch (e) { if (e.code === 'ER_DUP_ENTRY') throw conflict('A ' + kind + ' with code ' + code + ' already exists'); throw e; }
   await audit.change(req, 'resource.create', { resourceType: kind, resourceId: code });
+  if (kind === 'plugin') await plugins.reload();
   res.status(201).json(present(await load(id), true));
 }));
 
@@ -103,17 +163,23 @@ r.put('/resources/:id(\\d+)', P('projects.manage'), wrap(async (req, res) => {
   const row = await load(req.params.id);
   const b = req.body || {};
   if (b.baseVersion !== undefined && Number(b.baseVersion) !== row.version) throw conflict(row.code + ' was changed by ' + (row.updated_by || 'someone else') + ' (version ' + row.version + '); reload it before saving');
-  const o = fields(Object.assign({ name: row.name, description: row.description, domain: row.domain, projectId: row.project_id, content: db.parse(row.content, {}) }, b), row.kind);
-  checkAppRights(row.kind, b.content !== undefined ? b.content : db.parse(row.content, {}), req.user);
+  // A resource that packages extend is edited as its own content; the extensions are applied again on save.
+  const extended = row.base_content !== null && row.base_content !== undefined;
+  const own = extended ? row.base_content : row.content;
+  const o = fields(Object.assign({ name: row.name, description: row.description, domain: row.domain, projectId: row.project_id, content: db.parse(own, {}) }, b), row.kind, row.code);
+  checkAppRights(row.kind, b.content !== undefined ? b.content : db.parse(own, {}), req.user);
+  await checkPlugin(row.kind, b.content !== undefined ? b.content : db.parse(own, {}), row.code, req.user);
   await checkProject(o.projectId);
-  const changed = o.content !== row.content;
+  const changed = o.content !== own;
   await db.transaction(async (tx) => {
-    await tx.query('UPDATE business_resources SET name = ?, description = ?, domain = ?, project_id = ?, content = ?, version = version + ?, updated_by = ? WHERE id = ?',
+    await tx.query('UPDATE business_resources SET name = ?, description = ?, domain = ?, project_id = ?, ' + (extended ? 'base_content' : 'content') + ' = ?, version = version + ?, updated_by = ? WHERE id = ?',
       [o.name, o.description, o.domain, o.projectId, o.content, changed ? 1 : 0, req.user.username, row.id]);
     if (changed) await tx.query('INSERT INTO business_resource_versions (resource_id, version, content, changed_by) VALUES (?, ?, ?, ?)', [row.id, row.version + 1, o.content, req.user.username]);
+    if (changed && extended) await rebuild(tx, row.kind, row.code, { order: await installOrder(tx, null), username: req.user.username, check: (kind, content) => checkAppRights(kind, content, req.user) });
   });
   await audit.change(req, 'resource.update', { resourceType: row.kind, resourceId: row.code, details: { version: row.version + (changed ? 1 : 0) } });
-  res.json(present(await load(row.id), true));
+  if (row.kind === 'plugin') await plugins.reload();
+  res.json(await presentForEdit(await load(row.id)));
 }));
 
 r.delete('/resources/:id(\\d+)', P('projects.manage'), wrap(async (req, res) => {
@@ -121,7 +187,23 @@ r.delete('/resources/:id(\\d+)', P('projects.manage'), wrap(async (req, res) => 
   if (row.package_id) throw conflict(row.code + ' belongs to an installed package; uninstall the package instead');
   await db.query('DELETE FROM business_resources WHERE id = ?', [row.id]);
   await audit.change(req, 'resource.delete', { resourceType: row.kind, resourceId: row.code });
+  if (row.kind === 'plugin') await plugins.reload();
   res.json({ ok: true, note: row.kind === 'datamodel' && row.applied_version ? 'Tables created from this data model are kept in BizDB' : undefined });
+}));
+
+// Data retention of business tables: the policies, and a run now (otherwise every night at 03:30).
+r.get('/data/retention', P('database.view'), wrap(async (req, res) => { res.json({ items: await require('../resources/retention').policies() }); }));
+r.post('/data/retention/run', P('database.manage'), wrap(async (req, res) => {
+  const out = await require('../resources/retention').run({ table: (req.body || {}).table || undefined });
+  await audit.change(req, 'data.retention.run', { resourceType: 'table', resourceId: (req.body || {}).table || '*', details: { deleted: out.deleted, kept: out.kept } });
+  res.json(out);
+}));
+
+// Every apply of a data model, newest first (DB-001.5 migration history).
+r.get('/resources/:id(\\d+)/migrations', P('database.view'), wrap(async (req, res) => {
+  const rows = await db.query('SELECT * FROM datamodel_migrations WHERE resource_id = ? ORDER BY id DESC LIMIT 200', [req.params.id]);
+  res.json({ items: rows.map((m) => ({ id: m.id, version: m.version, status: m.status, statements: db.parse(m.statements, []), changes: db.parse(m.changes, []), warnings: db.parse(m.warnings, []),
+    error: m.error, backup: m.backup_file, username: m.username, durationMs: m.duration_ms, at: m.created_at })) });
 }));
 
 r.get('/resources/:id(\\d+)/versions', P('projects.view'), wrap(async (req, res) => {
@@ -151,8 +233,17 @@ r.post('/datamodels/plan', P('database.view'), wrap(async (req, res) => {
 r.post('/resources/:id(\\d+)/apply', P('database.manage'), wrap(async (req, res) => {
   const row = await load(req.params.id);
   if (row.kind !== 'datamodel') throw badRequest('Only data models can be applied');
+  const t0 = Date.now();
   const out = await datamodel.apply(db.parse(row.content, {}), { model: row.code, owner: req.user.id, backup: () => require('../core/backup').create('pre-migration', req.user.username) });
   if (out.errors.length) throw badRequest('The data model is not valid', out.errors);
+  if (!out.failed && (out.semantics || []).some((x) => x.semantic === 'encrypted')) {
+    out.encrypted = await require('../security/keyring').reencrypt({ tables: out.semantics.filter((x) => x.semantic === 'encrypted').map((x) => x.table) });
+  }
+  // Migration history (DB-001.5): what ran, the backup taken first and the outcome.
+  await db.query('INSERT INTO datamodel_migrations (resource_id, model_code, version, status, statements, changes, warnings, error, backup_file, username, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [row.id, row.code, row.version, out.failed ? 'failed' : out.applied || (out.rules && out.rules.length) || out.semanticsChanged ? 'applied' : 'unchanged',
+      JSON.stringify((out.statements || []).slice(0, out.failed ? out.applied + 1 : undefined)), JSON.stringify(out.changes || []), JSON.stringify(out.warnings || []),
+      out.failed ? out.failed.error : null, out.backup ? out.backup.file_name : null, req.user.username, Date.now() - t0]).catch(() => {});
   if (!out.failed) await db.query('UPDATE business_resources SET applied_version = ?, applied_at = UTC_TIMESTAMP(3) WHERE id = ?', [row.version, row.id]);
   await audit.change(req, 'datamodel.apply', { resourceType: 'datamodel', resourceId: row.code, outcome: out.failed ? 'failure' : 'success',
     details: { version: row.version, applied: out.applied, changes: out.changes, backup: out.backup ? out.backup.file_name : undefined, failed: out.failed } });
@@ -167,25 +258,41 @@ r.get('/data/tables/:name', P('database.view'), wrap(async (req, res) => { res.j
 r.get('/data/tables/:name/rows', P('database.view'), wrap(async (req, res) => {
   let filters = [];
   if (req.query.filters) { try { filters = JSON.parse(req.query.filters); } catch (e) { throw badRequest('filters must be JSON'); } }
-  res.json(await appdata.rows(req.params.name, { filters, orderBy: req.query.orderBy, desc: req.query.desc === '1', limit: req.query.limit, offset: req.query.offset }));
+  res.json(await appdata.rows(req.params.name, { rowUser: req.user.username, filters, orderBy: req.query.orderBy, desc: req.query.desc === '1', limit: req.query.limit, offset: req.query.offset }));
 }));
 
 r.post('/data/tables/:name/rows', P('database.manage'), wrap(async (req, res) => {
-  const out = await appdata.insert(req.params.name, (req.body || {}).values || {}, { actor: req.user.username });
+  const out = await appdata.insert(req.params.name, (req.body || {}).values || {}, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'data.insert', { resourceType: 'table', resourceId: req.params.name, details: out.key });
   res.status(201).json(out);
 }));
 
+// Amend a cancelled document: a new draft copy with its lines (see appdata.amend).
+r.post('/data/tables/:name/amend', P('database.manage'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const out = await appdata.amend(req.params.name, b.key, { actor: req.user.username, rowUser: req.user.username, can: (p) => auth.can(req.user, p) });
+  await audit.change(req, 'data.amend', { resourceType: 'table', resourceId: req.params.name, details: out });
+  res.status(201).json(out);
+}));
+
+// A document and its lines in one transaction (see appdata.saveDocument).
+r.post('/data/tables/:name/document', P('database.manage'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const out = await appdata.saveDocument(req.params.name, b.key || null, b.values || {}, b.lines || {}, { actor: req.user.username, rowUser: req.user.username });
+  await audit.change(req, 'data.document', { resourceType: 'table', resourceId: req.params.name, details: out.key });
+  res.status(b.key ? 200 : 201).json(out);
+}));
+
 r.put('/data/tables/:name/rows', P('database.manage'), wrap(async (req, res) => {
   const b = req.body || {};
-  const out = await appdata.update(req.params.name, b.key, b.values || {}, { actor: req.user.username });
+  const out = await appdata.update(req.params.name, b.key, b.values || {}, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'data.update', { resourceType: 'table', resourceId: req.params.name, details: b.key });
   res.json(out);
 }));
 
 r.delete('/data/tables/:name/rows', P('database.manage'), wrap(async (req, res) => {
   const b = req.body || {};
-  const out = await appdata.remove(req.params.name, b.key, { actor: req.user.username });
+  const out = await appdata.remove(req.params.name, b.key, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'data.delete', { resourceType: 'table', resourceId: req.params.name, details: b.key });
   res.json(out);
 }));
@@ -193,7 +300,7 @@ r.delete('/data/tables/:name/rows', P('database.manage'), wrap(async (req, res) 
 r.post('/data/tables/:name/transition', P('database.manage'), wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.transition) throw badRequest('transition is required');
-  const out = await appdata.transition(req.params.name, b.key, String(b.transition), { actor: req.user.username, can: (p) => auth.can(req.user, p), note: b.note });
+  const out = await appdata.transition(req.params.name, b.key, String(b.transition), { actor: req.user.username, rowUser: req.user.username, can: (p) => auth.can(req.user, p), note: b.note });
   await audit.change(req, 'data.transition', { resourceType: 'table', resourceId: req.params.name, details: { key: out.key, transition: out.transition, from: out.from, to: out.to } });
   res.json(out);
 }));
@@ -215,7 +322,7 @@ r.get('/data/rule-runs', P('database.view'), wrap(async (req, res) => {
   res.json({ items: rows.map((x) => ({ id: x.id, table: x.table_name.slice(appdata.PREFIX.length), rule: x.rule_name, action: x.action, key: db.parse(x.row_key, x.row_key), status: x.status, detail: x.detail, at: x.created_at })) });
 }));
 
-r.post('/data/query', P('database.view'), wrap(async (req, res) => { res.json(await appdata.query(req.body || {})); }));
+r.post('/data/query', P('database.view'), wrap(async (req, res) => { res.json(await appdata.query(req.body || {}, { rowUser: req.user.username })); }));
 
 // ---- application API ----
 function match(pattern, path) {

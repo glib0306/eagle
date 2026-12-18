@@ -68,7 +68,7 @@ module.exports = async (page, a) => {
       await nav('Notes'); await waitFor(() => rowWith(/first/), 8000, 'notes from the device');
       if (Array.from(document.querySelectorAll('.toolbar button')).some((b) => text(b) === 'New')) throw new Error('notes are read-only in this application');
       await nav('Add note');
-      if (!/needs the connection/.test(document.querySelector('.content').innerText)) throw new Error('offline note missing');
+      await waitFor(() => /needs the connection/.test(document.querySelector('.content').innerText), 5000, 'offline note');
       if (!button(document.querySelector('.content'), 'Clear') || !Array.from(document.querySelectorAll('.content button')).find((b) => text(b) === 'Run').disabled) throw new Error('Run should be disabled offline');
       return 'ok';`);
   });

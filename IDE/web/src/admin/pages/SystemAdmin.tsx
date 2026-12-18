@@ -28,7 +28,7 @@ const MENU = [
 ];
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((x) => ({ value: x, label: label(x) }));
 // Config sections each menu page edits (saved together with Save).
-const SECTIONS: Record<string, string[]> = { general: ['general', 'options'], parameters: ['execution', 'integration'], services: ['services'], environment: ['paths'], database: ['database'], network: ['general', 'network'], time: ['general'], language: ['general'], maintenance: ['options', 'logging'] };
+const SECTIONS: Record<string, string[]> = { general: ['general', 'options'], parameters: ['execution', 'integration', 'models', 'ai'], services: ['services'], environment: ['paths'], database: ['database'], network: ['general', 'network'], time: ['general'], language: ['general'], maintenance: ['options', 'logging'] };
 
 // local: the Eagle Engine on this computer is controlled by the bar above (studios/index.tsx): no Restart / Shutdown here.
 export default function SystemAdmin({ local }: { local?: boolean }) {
@@ -119,6 +119,15 @@ export default function SystemAdmin({ local }: { local?: boolean }) {
         { sec: 'models', key: 'python', label: 'Python interpreter', type: 'text', hint: 'Full path of python.exe; empty: found automatically (python\\runtime, then the usual install folders)' },
         { sec: 'models', key: 'predictTimeoutMs', label: 'Prediction timeout (ms)', type: 'number', min: 1000, max: 600000 },
         { sec: 'models', key: 'trainTimeoutMin', label: 'Training time limit (min)', type: 'number', min: 1, max: 1440 }
+      ])}
+      {form('AI Gateway (local model server)', 'cpu', [
+        { sec: 'ai', key: 'enabled', label: 'Use a local AI model', type: 'toggle' },
+        { sec: 'ai', key: 'endpoint', label: 'Model server address', type: 'text', hint: 'An OpenAI-compatible server on this computer or the local network (by IP), e.g. llama.cpp server http://127.0.0.1:8080; nothing is sent to the internet' },
+        { sec: 'ai', key: 'model', label: 'Model name', type: 'text', hint: 'As the model server names it; empty: its default' },
+        { sec: 'ai', key: 'timeoutMs', label: 'Answer time limit (ms)', type: 'number', min: 1000, max: 600000 },
+        { sec: 'ai', key: 'maxTokens', label: 'Longest answer (tokens)', type: 'number', min: 16, max: 4000 },
+        { sec: 'ai', key: 'logText', label: 'Keep the questions and answers in the inference log', type: 'toggle' },
+        { sec: 'ai', key: 'logRetentionDays', label: 'Inference log kept (days)', type: 'number', min: 1, max: 3650 }
       ])}
     </div>
   );

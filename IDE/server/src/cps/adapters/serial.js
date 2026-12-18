@@ -81,10 +81,42 @@ class ModbusRtuSerialAdapter extends ModbusMaster {
 // before every read (e.g. "READ\r\n"), config.writeFormat formats writes (default "{address}={value}\r\n"); a write is
 // verified when the device reports the new value within the command time-out.
 const LINE_RE = /([A-Za-z][A-Za-z0-9_.-]{0,31})\s*[:=]\s*(-?\d+(?:\.\d+)?)/g;
+// Other line formats (config.format):
+//   scale    weighing equipment printing lines such as "ST,GS,+0012.345kg": WEIGHT (the first number) and STABLE (0 when
+//            the line says US / unstable)
+//   nmea     GPS receivers (NMEA 0183, checksum checked): LAT, LON (degrees), ALT (m), SATS, FIX from GGA; SPEED (km/h)
+//            and COURSE from RMC
+//   scanner  RFID, barcode and QR readers in serial mode: each line is one code. SCANS counts them, LENGTH is the
+//            length of the last; every code becomes a device event and the business event device.scan.
+const FORMATS = ['values', 'scale', 'nmea', 'scanner'];
+function parseNmea(line) {
+  const m = /^\$([A-Z]{2})([A-Z]{3}),(.*)\*([0-9A-Fa-f]{2})$/.exec(line);
+  if (!m) return null;
+  const body = line.slice(1, line.lastIndexOf('*'));
+  let x = 0; for (let i = 0; i < body.length; i++) x ^= body.charCodeAt(i);
+  if (x !== parseInt(m[4], 16)) return null;
+  const f = m[3].split(',');
+  const coord = (v, h, deg) => { if (!v) return null; let r = Number(v.slice(0, deg)) + Number(v.slice(deg)) / 60; if (h === 'S' || h === 'W') r = -r; return Math.round(r * 1e7) / 1e7; };
+  if (m[2] === 'GGA') {
+    const fix = Number(f[5]) || 0; const o = { FIX: fix, SATS: Number(f[6]) || 0 };
+    if (fix) { o.LAT = coord(f[1], f[2], 2); o.LON = coord(f[3], f[4], 3); if (f[8] !== '' && f[8] !== undefined) o.ALT = Number(f[8]); }
+    return o;
+  }
+  if (m[2] === 'RMC') {
+    if (f[1] !== 'A') return { FIX: 0 };
+    const o = { LAT: coord(f[2], f[3], 2), LON: coord(f[4], f[5], 3) };
+    if (f[6]) o.SPEED = Math.round(Number(f[6]) * 1.852 * 100) / 100;
+    if (f[7]) o.COURSE = Number(f[7]);
+    return o;
+  }
+  return null;
+}
 class SerialAsciiAdapter {
   constructor(device, opts) {
     this.device = device; this.cfg = device.config || {}; this.timeoutMs = (opts && opts.timeoutMs) || 3000;
-    this.link = null; this.values = new Map(); this.text = ''; this.waiters = [];
+    this.link = null; this.values = new Map(); this.text = ''; this.waiters = []; this.scans = [];
+    this.format = FORMATS.indexOf(this.cfg.format) >= 0 ? this.cfg.format : 'values';
+    if (this.format === 'scanner') this.takeScans = () => { const s = this.scans; this.scans = []; return s; };
   }
   async connect() {
     this.link = new SerialLink(serialSettings(this.cfg), (b) => this.onBytes(b), null);
@@ -95,11 +127,31 @@ class SerialAsciiAdapter {
     let i;
     while ((i = this.text.search(/[\r\n]/)) >= 0) {
       const line = this.text.slice(0, i); this.text = this.text.slice(i + 1);
-      let m; LINE_RE.lastIndex = 0;
-      while ((m = LINE_RE.exec(line))) this.values.set(m[1].toUpperCase(), { value: Number(m[2]), at: Date.now() });
+      this.parseLine(line);
     }
     if (this.text.length > 4096) this.text = this.text.slice(-1024);
     this.waiters = this.waiters.filter((w) => !w());
+  }
+  parseLine(line) {
+    const t = line.trim();
+    if (!t) return;
+    const set = (k, v) => { if (v !== null && v !== undefined && !isNaN(v)) this.values.set(k, { value: v, at: Date.now() }); };
+    if (this.format === 'scale') {
+      const m = /([-+]?\s*\d+(?:\.\d+)?)/.exec(t);
+      if (m) { set('WEIGHT', Number(m[1].replace(/\s/g, ''))); set('STABLE', /\bUS\b|unstable|\?/i.test(t) ? 0 : 1); }
+      return;
+    }
+    if (this.format === 'nmea') { const n = parseNmea(t); if (n) Object.keys(n).forEach((k) => set(k, n[k])); return; }
+    if (this.format === 'scanner') {
+      const code = t.replace(/[^\x20-\x7e]/g, '').slice(0, 128);
+      if (!code) return;
+      this.scans.push({ code, at: new Date().toISOString() });
+      if (this.scans.length > 500) this.scans.shift();
+      set('SCANS', ((this.values.get('SCANS') || { value: 0 }).value) + 1); set('LENGTH', code.length);
+      return;
+    }
+    let m; LINE_RE.lastIndex = 0;
+    while ((m = LINE_RE.exec(t))) set(m[1].toUpperCase(), Number(m[2]));
   }
   async read(channels) {
     if (!this.link || !this.link.open) throw new Error('Not connected');
@@ -127,4 +179,4 @@ class SerialAsciiAdapter {
   close() { if (this.link) { this.link.stop(); this.link = null; } }
 }
 
-module.exports = { ModbusRtuSerialAdapter, SerialAsciiAdapter, SerialLink, serialSettings };
+module.exports = { ModbusRtuSerialAdapter, SerialAsciiAdapter, SerialLink, serialSettings, parseNmea, FORMATS };

@@ -124,6 +124,17 @@ class EagleClient {
     if (!lic.usable) throw new Error(lic.reason);
     const r = await this.request('POST', '/api/auth/login', { username, password, client: this.client }, { noAuth: true, timeoutMs: 15000 });
     if (r.status !== 200) throw new Error((r.body && r.body.error) || 'Login failed (HTTP ' + r.status + ')');
+    // Two-step sign-in is on for this user: the code from the authenticator app comes next (loginMfa).
+    if (r.body.mfaRequired) return { mfaRequired: true, mfaToken: r.body.mfaToken };
+    this.token = r.body.token;
+    this.user = r.body.user;
+    this.connectWs();
+    return { user: r.body.user, expiresInMin: r.body.expiresInMin };
+  }
+
+  async loginMfa(mfaToken, code) {
+    const r = await this.request('POST', '/api/auth/mfa', { mfaToken, code }, { noAuth: true, timeoutMs: 15000 });
+    if (r.status !== 200) throw new Error((r.body && r.body.error) || 'Sign-in failed (HTTP ' + r.status + ')');
     this.token = r.body.token;
     this.user = r.body.user;
     this.connectWs();

@@ -7,6 +7,7 @@ const { MqttAdapter } = require('./adapters/mqtt');
 const { HttpJsonAdapter, CameraAdapter } = require('./adapters/http');
 const { SimulatorAdapter } = require('./adapters/simulator');
 const { OpcUaAdapter } = require('./adapters/opcua');
+const { S7Adapter } = require('./adapters/s7');
 
 let settings = { pollIntervalMs: 1000, reconnectMs: 5000, commandTimeoutMs: 5000 };
 const runners = new Map(); // deviceId -> runner
@@ -23,6 +24,7 @@ function makeAdapter(dev) {
     case 'camera': return new CameraAdapter(dev, { timeoutMs: settings.commandTimeoutMs });
     case 'sim': return new SimulatorAdapter(dev);
     case 'opcua': return new OpcUaAdapter(dev, { timeoutMs: Math.min(settings.commandTimeoutMs, 5000) });
+    case 'plc-s7': return new S7Adapter(dev, { timeoutMs: Math.min(settings.commandTimeoutMs, 3000) });
     default: return null;
   }
 }
@@ -69,7 +71,7 @@ class DeviceRunner {
       }
     }
     const inputs = this.dev.channels;
-    if ((inputs.length || this.adapter.takeSnapshot) && !this.busy) {
+    if ((inputs.length || this.adapter.takeSnapshot || this.adapter.takeScans) && !this.busy) {
       this.busy = true;
       try {
         const items = await this.adapter.read(inputs);
@@ -77,6 +79,8 @@ class DeviceRunner {
         if (items.length) send({ type: 'readings', deviceId: this.dev.id, ts, items });
         const snap = this.adapter.takeSnapshot ? this.adapter.takeSnapshot() : null;
         if (snap) send({ type: 'snapshot', deviceId: this.dev.id, at: snap.at, jpeg: snap.jpeg.toString('base64') });
+        const scans = this.adapter.takeScans ? this.adapter.takeScans() : [];
+        if (scans.length) send({ type: 'scans', deviceId: this.dev.id, items: scans });
         const bad = items.filter((i) => i.quality !== 'good');
         this.status(bad.length ? 'warning' : 'online', bad.length ? bad.length + ' channel(s) failed: ' + bad[0].error : null);
       } catch (e) {

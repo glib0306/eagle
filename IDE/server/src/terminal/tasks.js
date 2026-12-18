@@ -26,6 +26,7 @@ function present(t) {
     domain: t.domain, module: t.module || null, input: db.parse(t.input, {}), priority: t.priority, assigneeUser: t.assignee_username || null, assigneeRole: t.assignee_role,
     sourceType: t.source_type, sourceRef: t.source_ref, waitExecutionId: t.wait_execution_id, runExecutionId: t.run_execution_id,
     status: t.status, decision: t.decision, comment: t.comment, output: db.parse(t.output, null), dueAt: t.due_at,
+    escalateAt: t.escalate_at || null, escalateTo: t.escalate_to || null, escalatedAt: t.escalated_at || null,
     createdBy: t.created_by, claimedBy: t.claimed_by, completedBy: t.completed_by, createdAt: t.created_at, startedAt: t.started_at, completedAt: t.completed_at
   };
 }
@@ -72,7 +73,8 @@ async function emitTask(t, ids) {
   bus.emit('task', p);
 }
 
-// spec: { kind, title, description, activityCode, input, priority, assignee, dueMinutes | dueAt, sourceType, sourceRef, waitExecutionId, waitNode, createdBy, vars }
+// spec: { kind, title, description, activityCode, input, priority, assignee, dueMinutes | dueAt, escalateMinutes, escalateTo,
+//         sourceType, sourceRef, waitExecutionId, waitNode, createdBy, vars }
 async function create(spec) {
   const kind = KINDS.indexOf(spec.kind) >= 0 ? spec.kind : (spec.activityCode ? 'activity' : 'manual');
   let domain = 'common';
@@ -88,12 +90,19 @@ async function create(spec) {
   let due = null;
   if (spec.dueAt) { due = new Date(spec.dueAt); if (isNaN(due.getTime())) throw err(400, 'Due time is not a valid date'); }
   else if (Number(spec.dueMinutes) > 0) due = new Date(Date.now() + Number(spec.dueMinutes) * 60000);
+  // SLA: escalated after escalateMinutes (before the due time, when there is one), to escalateTo or the same assignee.
+  let escAt = null; let escTo = null;
+  if (Number(spec.escalateMinutes) > 0) {
+    escAt = new Date(Date.now() + Number(spec.escalateMinutes) * 60000);
+    if (due && escAt >= due) throw err(400, 'The task must escalate before it is due');
+    if (spec.escalateTo) { await resolveAssignee(spec.escalateTo); escTo = String(spec.escalateTo).trim().slice(0, 100); }
+  } else if (spec.escalateTo) throw err(400, 'Give the minutes after which the task escalates');
   const r = await db.query(`INSERT INTO work_tasks (task_no, kind, title, description, activity_code, domain, input, priority, assignee_user_id, assignee_role,
-      source_type, source_ref, wait_execution_id, wait_node, due_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      source_type, source_ref, wait_execution_id, wait_node, due_at, escalate_at, escalate_to, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ['TMP-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), kind, title, spec.description ? template(spec.description, spec.vars).slice(0, 4000) : null,
     spec.activityCode || null, domain, JSON.stringify(input), PRIORITIES.indexOf(spec.priority) >= 0 ? spec.priority : 'normal', who.userId, who.role,
     ['process', 'event', 'user', 'system'].indexOf(spec.sourceType) >= 0 ? spec.sourceType : 'user', spec.sourceRef ? String(spec.sourceRef).slice(0, 191) : null,
-    spec.waitExecutionId || null, spec.waitNode || null, due, spec.createdBy || null]);
+    spec.waitExecutionId || null, spec.waitNode || null, due, escAt, escTo, spec.createdBy || null]);
   const d = new Date();
   const no = 'TK-' + d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0') + '-' + String(r.insertId).padStart(5, '0');
   await db.query('UPDATE work_tasks SET task_no = ? WHERE id = ?', [no, r.insertId]);
@@ -227,6 +236,35 @@ async function expireDue() {
   return rows.length;
 }
 
+// SLA escalation: open tasks past escalate_at go to their escalation assignee with high priority (once); the old and
+// new assignees and the creator are told.
+async function escalateDue() {
+  const rows = await db.query("SELECT * FROM work_tasks WHERE status IN ('pending','in_progress') AND escalate_at IS NOT NULL AND escalated_at IS NULL AND escalate_at < UTC_TIMESTAMP(3) LIMIT 200");
+  for (const t of rows) {
+    try {
+      const before = await recipients(t);
+      let to = { userId: t.assignee_user_id, role: t.assignee_role };
+      if (t.escalate_to) { try { to = await resolveAssignee(t.escalate_to); } catch (e) { log.warn('Task ' + t.task_no + ': escalation assignee ' + t.escalate_to + ' is not valid (' + e.message + '); it stays with its assignee'); } }
+      const r = await db.query("UPDATE work_tasks SET escalated_at = UTC_TIMESTAMP(3), priority = 'high', assignee_user_id = ?, assignee_role = ? WHERE id = ? AND escalated_at IS NULL AND status IN ('pending','in_progress')",
+        [to.userId, to.role, t.id]);
+      if (!r.affectedRows) continue;
+      const now = await getRow(t.id);
+      const after = await recipients(now);
+      const creator = t.created_by ? await db.one('SELECT id FROM users WHERE username = ?', [t.created_by]) : null;
+      const ids = Array.from(new Set(before.concat(after, creator ? [creator.id] : [])));
+      const target = now.assignee_role ? 'role ' + now.assignee_role : now.assignee_username || '?';
+      await messages.send(ids, {
+        category: now.kind === 'approval' ? 'process' : 'activity', title: 'Task Escalated', sender: 'Eagle Engine',
+        body: now.title + ' (' + now.task_no + ') was not done in time and now goes to ' + target + ' with high priority.',
+        data: { taskId: now.id, taskNo: now.task_no, escalatedTo: target, dueAt: now.due_at }
+      });
+      await emitTask(now, after);
+      log.info('Task ' + now.task_no + ' escalated to ' + target);
+    } catch (e) { log.warn('Escalating task ' + t.task_no + ' failed: ' + e.message); }
+  }
+  return rows.length;
+}
+
 // Requeues a workflow execution that is paused waiting for a task (the workflow 'task' node reads the result).
 async function resumeWorkflow(executionId) {
   for (let i = 0; i < 60; i++) {
@@ -273,4 +311,4 @@ function start() {
   bus.on('execution', onExecution);
 }
 
-module.exports = { KINDS, PRIORITIES, OPEN, DONE, create, get, list, execute, complete, cancel, expireDue, resumeWorkflow, present, start, access, isAssignee };
+module.exports = { KINDS, PRIORITIES, OPEN, DONE, create, get, list, execute, complete, cancel, expireDue, escalateDue, resumeWorkflow, present, start, access, isAssignee };

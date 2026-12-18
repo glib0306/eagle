@@ -15,6 +15,7 @@ const workflowEngine = require('./workflow-engine');
 const access = require('../terminal/access');
 const grantsLib = require('./grants');
 const appdata = require('../resources/appdata');
+const decisions = require('../resources/decisions');
 const tasks = () => require('../terminal/tasks');
 
 const MAX_DEPTH = 5;
@@ -136,9 +137,12 @@ function present(r) {
 }
 
 // ---- dispatch ----
+// A call while a dispatch is under way is not lost: it is remembered and the queue is read again afterwards (else an
+// execution queued just after the last read waits for the next one).
 async function dispatch() {
-  if (state.dispatching) return;
+  if (state.dispatching) { state.dispatchAgain = true; return; }
   state.dispatching = true;
+  state.dispatchAgain = false;
   try {
     while (state.status === 'running' && state.active.size < config.get().execution.maxConcurrent) {
       const next = await db.one("SELECT id FROM executions WHERE status = 'queued' ORDER BY priority DESC, id ASC LIMIT 1");
@@ -152,6 +156,7 @@ async function dispatch() {
     log.error('Dispatch failed', e);
   } finally {
     state.dispatching = false;
+    if (state.dispatchAgain) setImmediate(dispatch);
   }
 }
 
@@ -219,6 +224,32 @@ function bind(c) {
   c.runActivity = (code, input) => runNestedActivity(code, input, c);
   c.runScript = (code, input) => runNestedScript(code, input, c);
   c.call = c.runActivity;
+  c.runDecision = (code, input) => decisions.evaluate(code, input);
+  // Workflow http steps (ecu/http-call.js: this computer and the allowed networks only).
+  c.http = (o) => require('./http-call').call(o);
+  // Workflow ai steps: the local AI gateway, for users with ai.use.
+  c.ai = (messages) => {
+    if (!c.user || !hasPerm(c.user, 'ai.use')) throw permError('AI steps need the permission ai.use');
+    return require('../ai/gateway').chat(messages, { purpose: 'workflow', username: c.user.username });
+  };
+  // Workflow wait steps: the next Business Event with the code (and condition), or null after ms.
+  c.waitEvent = (code, cond, ms) => new Promise((resolve, reject) => {
+    const bus = require('../core/bus');
+    let done = false;
+    const finish = (v, e) => { if (done) return; done = true; bus.removeListener('event', on); clearTimeout(t); if (e) reject(e); else resolve(v); };
+    const on = (evt) => { try { if (evt && evt.code === code && (!cond || cond(evt))) finish(evt); } catch (e) { /* a condition that fails does not match */ } };
+    const t = setTimeout(() => finish(null), Math.max(1000, Math.min(Number(ms) || 60000, 86400000)));
+    bus.on('event', on);
+    if (c.onCancel) c.onCancel(() => finish(null, Object.assign(new Error('Cancelled'), { code: 'CANCELLED' })));
+  });
+  // Workflow notify steps: an inbox message (category process) to the active users among the recipients.
+  c.notify = async (recipients, msg) => {
+    const m = require('../terminal/messages');
+    const ids = await m.recipientIds(recipients);
+    if (!ids.length) throw new Error('No active user among the recipients ' + (recipients || []).join(', '));
+    await m.send(ids, { category: 'process', title: msg.title, body: msg.body, data: msg.data, sender: (c.user && c.user.username) || 'workflow' });
+    return ids.length;
+  };
   c.data = (method, a) => dataOp(c, method, a || {});
   return c;
 }
@@ -235,7 +266,7 @@ function childCtx(ctx) {
 async function dataOp(ctx, method, a) {
   const actor = ctx.user ? ctx.user.username : null;
   switch (method) {
-    case 'query': need(ctx, 'database.view', [a.table], 'Reading ' + a.table); return appdata.query(a);
+    case 'query': need(ctx, 'database.view', [a.table], 'Reading ' + a.table); return appdata.query(a, { rowUser: actor });
     case 'insert': need(ctx, 'database.manage', [a.table], 'Changing ' + a.table); return appdata.insert(a.table, a.values, { actor });
     case 'update': need(ctx, 'database.manage', [a.table], 'Changing ' + a.table); return appdata.update(a.table, a.key, a.values, { actor });
     case 'delete': need(ctx, 'database.manage', [a.table], 'Changing ' + a.table); return appdata.remove(a.table, a.key, { actor });
@@ -289,7 +320,7 @@ async function runActivity(act, input, ctxIn, wfState) {
     result = await runScript(sc, vin.values, ctx);
   } else if (act.activity_type === 'process') {
     const wf = await catalog.require('workflow', act.workflow_id);
-    const st = wfState || workflowEngine.initialState(wf.definition, vin.values);
+    const st = wfState || workflowEngine.initialState(wf.definition, vin.values, wf.version);
     const r = await workflowEngine.run(wf.definition, st, ctx);
     if (r.paused) return { __paused: true, __waiting: !!r.waiting };
     result = r.output;
@@ -327,7 +358,7 @@ async function run(row, handle) {
       const target = await catalog.require(row.exec_type, row.target_id);
       if (row.exec_type === 'script') return runScript(target, input, ctx);
       if (row.exec_type === 'workflow') {
-        const st = savedState || workflowEngine.initialState(target.definition, input);
+        const st = savedState || workflowEngine.initialState(target.definition, input, target.version);
         const r = await workflowEngine.run(target.definition, st, ctx);
         return r.paused ? { __paused: true, __waiting: !!r.waiting } : r.output;
       }

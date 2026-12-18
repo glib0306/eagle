@@ -9,8 +9,10 @@ import { Btn, Select, Field, Input, Modal, Empty, ErrorBox, Badge, Loading, Tabs
 import { Icon } from '@shared/icons';
 import { ActionCards, ModuleTiles, Timeline, QuickActions } from '../overview';
 import { openStudio } from '../App';
+import { ModuleStore, Extensions, InstallPlanDialog, ExtensionEditor } from './Modules';
 
-interface Pkg { id: number; name: string; version: string; description: string | null; projectCode: string | null; status: string; checksum: string; dependencies: Record<string, string>; sizeBytes: number; source: string; createdBy: string; createdAt: string; installedAt: string | null; installedBy: string | null; summary?: any; contents?: any; manifest?: any }
+interface Pkg { id: number; name: string; version: string; description: string | null; projectCode: string | null; status: string; checksum: string; dependencies: Record<string, string>; sizeBytes: number; source: string; createdBy: string; createdAt: string; installedAt: string | null; installedBy: string | null; summary?: any; contents?: any; manifest?: any;
+  signed?: boolean; signer?: { keyId: string; name: string | null; trusted: boolean } | null }
 
 export default function PackageManager({ active }: { active: boolean }) {
   const ws = useWs();
@@ -63,8 +65,11 @@ export default function PackageManager({ active }: { active: boolean }) {
         <Btn small icon="refresh" onClick={list.reload}>Refresh</Btn>
       </div>
       <Provisioned />
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'packages', label: 'Packages', icon: 'package' }, { id: 'history', label: 'History', icon: 'history' }]} />
-      {tab === 'history' ? <History /> : (
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'packages', label: 'Packages', icon: 'package' }, { id: 'store', label: 'Module Store', icon: 'grid' }, { id: 'extensions', label: 'Extensions', icon: 'layers' }, { id: 'history', label: 'History', icon: 'history' }, { id: 'publishers', label: 'Publishers', icon: 'shield' }]} />
+      {tab === 'store' ? <ModuleStore onChanged={list.reload} onOpen={(id) => { setSelId(id); setTab('packages'); }} /> : null}
+      {tab === 'extensions' ? <Extensions /> : null}
+      {tab === 'publishers' ? <Publishers /> : null}
+      {tab === 'history' ? <History /> : tab !== 'packages' ? null : (
         <div className="split-2">
           <div className="side-list">
             <div className="side-head pkg-filter"><Input placeholder="Search packages" value={q} onValue={setQ} />
@@ -99,6 +104,7 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
   const { data, error, reload } = useLoad(() => get<Pkg & { history: any[]; versions: Pkg[] }>('/packages/' + id), [id]);
   const { run } = useRun('Packages');
   const [sub, setSub] = useState('overview');
+  const [planning, setPlanning] = useState(false);
   const projects = useLoad(() => get<{ items: Project[] }>('/projects'), []);
   const all = useLoad(() => get<{ items: Pkg[] }>('/packages'), [id]);
   const allPkgs = all.data ? all.data.items : null;
@@ -119,7 +125,7 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
   const resKinds: Record<string, number> = {};
   (c.resources || []).forEach((r: any) => { resKinds[r.kind] = (resKinds[r.kind] || 0) + 1; });
   const installed = p.status === 'installed';
-  const install = () => { if (window.confirm('Install ' + p.name + '@' + p.version + '? It replaces the installed version of this package and its items on the server.')) run('Install', async () => { await post('/packages/' + p.id + '/install'); after(); }, p.name + '@' + p.version + ' installed'); };
+  const install = () => setPlanning(true);
   const uninstall = () => { if (window.confirm('Uninstall ' + p.name + '? Its scripts, workflows, activities and resources are removed from the server (business data tables are kept).')) run('Uninstall', async () => { await post('/packages/' + p.id + '/uninstall'); after(); }, p.name + ' uninstalled'); };
   const rollback = () => { if (window.confirm('Roll ' + p.name + ' back to its previous version?')) run('Rollback', async () => { const r = await post<Pkg>('/packages/rollback', { name: p.name }); after(); return r; }, p.name + ' rolled back'); };
   const remove = () => { if (window.confirm('Delete package version ' + p.name + '@' + p.version + ' from the repository?')) run('Delete', async () => { await del('/packages/' + p.id); onDeleted(); }, 'Package version deleted'); };
@@ -134,7 +140,7 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
       <div className="scroll grow-1">
         {sub === 'overview' ? (
           <div className="overview">
-            <HeroCard icon="package" color="purple" title={<>{p.name} <span className="mono dim">{p.version}</span></>} subtitle={p.description || 'A reusable, deployable business package: activities, scripts, workflows, events and designs.'} />
+            <HeroCard icon={(p as any).icon || 'package'} color="purple" title={<>{p.name} <span className="mono dim">{p.version}</span>{(p as any).category ? <Badge status="info">{(p as any).category}</Badge> : null}</>} subtitle={(p as any).tagline || p.description || 'A reusable, deployable business package: activities, scripts, workflows, events and designs.'} />
             <ActionCards cards={[
               installed ? { icon: 'x', color: 'orange', title: 'Uninstall', sub: 'Remove its items from the server', disabled: !deploy, hint: 'Needs packages.deploy', run: uninstall }
                 : { icon: 'download', color: 'green', title: 'Install Package', sub: 'Deploy to this Eagle Engine', disabled: !deploy, hint: 'Needs packages.deploy', run: install },
@@ -160,7 +166,7 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
                   { icon: 'workflow', color: 'orange', label: 'Workflows', count: n('workflows'), run: () => setSub('contents') },
                   { icon: 'code', color: 'cyan', label: 'Scripts', count: n('scripts'), run: () => setSub('contents') },
                   { icon: 'bolt', color: 'yellow', label: 'Events', count: n('events'), run: () => setSub('contents') }
-                ].concat(Object.keys(resKinds).slice(0, 4).map((k) => ({ icon: 'file', color: 'purple', label: k, count: resKinds[k], run: () => setSub('contents') })))} />
+                ].concat(n('extensions') ? [{ icon: 'layers', color: 'green', label: 'Extensions', count: n('extensions'), run: () => setSub('contents') }] : []).concat(Object.keys(resKinds).slice(0, 4).map((k) => ({ icon: 'file', color: 'purple', label: k, count: resKinds[k], run: () => setSub('contents') })))} />
               </Panel>
               <Panel title="Package Properties" icon="sliders">
                 <table className="info-table"><tbody>
@@ -168,6 +174,7 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
                   <tr><th>Installed</th><td>{p.installedAt ? fmtTime(p.installedAt) + ' by ' + p.installedBy : '-'}</td></tr>
                   <tr><th>Dependencies</th><td>{deps.length ? deps.map((k) => k + '@' + p.dependencies[k]).join(', ') : 'none'}</td></tr>
                   <tr><th>Checksum</th><td className="mono ellipsis" title={p.checksum}>{p.checksum.slice(0, 16)}…</td></tr>
+                  <tr><th>Signature</th><td>{p.signer ? <>{p.signer.name || p.signer.keyId} <span className="mono dim small">{p.signer.keyId}</span> {p.signer.trusted ? <Badge status="success">trusted</Badge> : <Badge status="warning">not trusted</Badge>}</> : <Badge status="warning">not signed</Badge>}</td></tr>
                 </tbody></table>
               </Panel>
               <Panel title="Versions" icon="history">
@@ -216,12 +223,14 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
             {section('Workflows', 'workflow', c.workflows, (x) => <><span className="mono">{x.code}</span> <span className="dim">{x.name}</span></>)}
             {section('Events', 'bolt', c.events, (x) => <><span className="mono">{x.code}</span> <span className="dim">{x.name}</span></>)}
             {section('Resources', 'file', c.resources, (x) => <><Badge status="info">{x.kind}</Badge> <span className="mono">{x.code}</span> <span className="dim">{x.name}</span></>)}
+            {section('Extensions of other packages', 'layers', c.extensions, (x) => <><Badge status="pending">{x.kind}</Badge> <span className="mono">{x.code}</span> <span className="dim">{x.description || ''} · {x.steps} step{x.steps === 1 ? '' : 's'}</span></>)}
           </div>
         ) : null}
         {sub === 'log' ? (
           <div className="pad">{data.history.length ? <table className="grid-table"><thead><tr><th>Time</th><th>Action</th><th>Version</th><th>User</th></tr></thead><tbody>{data.history.map((h, i) => <tr key={i}><td>{fmtTime(h.createdAt)}</td><td><Badge status="info">{h.action}</Badge></td><td className="mono">{h.fromVersion || '-'} → {h.toVersion || '-'}</td><td>{h.username}</td></tr>)}</tbody></table> : <div className="dim small">No installs yet</div>}</div>
         ) : null}
       </div>
+      {planning ? <InstallPlanDialog pkgId={p.id} title={p.name + ' ' + p.version} onClose={() => setPlanning(false)} onDone={after} /> : null}
     </div>
   );
 }
@@ -235,6 +244,8 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
   const [version, setVersion] = useState('');
   const [description, setDescription] = useState('');
   const [deps, setDeps] = useState('');
+  const [store, setStore] = useState<{ category: string; summary: string; author: string }>({ category: '', summary: '', author: '' });
+  const [extensions, setExtensions] = useState<any[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState<any>({});
@@ -250,7 +261,12 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
         const mine = l.items.filter((p) => p.name === name).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
         if (!mine) { if (live) { setSetup({}); setSetupFrom(''); } return; }
         const doc = await get<any>('/packages/' + mine.id + '/export'); // the full document (the detail view summarises setup)
-        if (live) { setSetup((doc.contents && doc.contents.setup) || {}); setSetupFrom(mine.version); }
+        if (live) {
+          setSetup((doc.contents && doc.contents.setup) || {}); setSetupFrom(mine.version);
+          setExtensions((doc.contents && doc.contents.extensions) || []);
+          const m = doc.manifest || {}; setStore({ category: m.category || '', summary: m.summary || '', author: m.author || '' });
+          setDeps(Object.keys(m.dependencies || {}).map((k) => k + '@' + m.dependencies[k]).join(' '));
+        }
       }).catch(() => undefined);
     }, 300);
     return () => { live = false; clearTimeout(t); };
@@ -260,7 +276,8 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
       const dependencies: Record<string, string> = {};
       for (const d of deps.split(/[,\s]+/).filter(Boolean)) { const m = /^([a-z0-9._-]+)@(.+)$/i.exec(d); if (!m) { setErr('Dependencies look like name@^1.0.0'); return; } dependencies[m[1]] = m[2]; }
       setBusy(true); setErr(null);
-      try { const p = await post<Pkg>('/packages/build', { projectId: Number(projectId), name, version, description, dependencies, setup: cleanSetup(setup) }); ws.log('success', 'Packages', 'Built ' + p.name + '@' + p.version); onBuilt(p); onClose(); }
+      try { const p = await post<Pkg>('/packages/build', { projectId: Number(projectId), name, version, description, dependencies, setup: cleanSetup(setup),
+        extensions: extensions.filter((x) => x.ops && x.ops.length), category: store.category, summary: store.summary, author: store.author }); ws.log('success', 'Packages', 'Built ' + p.name + '@' + p.version); onBuilt(p); onClose(); }
       catch (e: any) { setErr(errorText(e)); }
       finally { setBusy(false); }
     }}>Build</Btn></>}>
@@ -271,9 +288,13 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
         <Field label="Version" hint="Semantic version, e.g. 1.2.0"><Input value={version} onValue={setVersion} /></Field>
         <Field label="Description" wide><Input value={description} onValue={setDescription} /></Field>
         <Field label="Dependencies" wide hint="Space or comma separated, e.g. common-lib@^1.0.0"><Input value={deps} onValue={setDeps} /></Field>
+        <Field label="Category" hint="Module store group, e.g. Accounting"><Input value={store.category} onValue={(v) => setStore(Object.assign({}, store, { category: v }))} /></Field>
+        <Field label="Author"><Input value={store.author} onValue={(v) => setStore(Object.assign({}, store, { author: v }))} /></Field>
+        <Field label="Summary" wide hint="One line shown in the module store"><Input value={store.summary} onValue={(v) => setStore(Object.assign({}, store, { summary: v }))} /></Field>
       </div>
       {proj ? <p className="dim small">Includes the project's {proj.counts.activities} activities, {proj.counts.scripts} scripts, {proj.counts.workflows} workflows, and its resources.</p> : null}
       <SetupEditor setup={setup} onChange={(s) => { setSetupTouched(true); setSetup(s); }} from={setupFrom} />
+      <ExtensionEditor value={extensions} onChange={(v) => { setSetupTouched(true); setExtensions(v); }} dependencies={deps.split(/[,\s]+/).filter(Boolean).map((d) => d.split('@')[0])} />
     </Modal>
   );
 }
@@ -350,6 +371,46 @@ function Provisioned() {
         {last ? <div className="small">Last start ({fmtTime(last.at)}): {last.installed.length ? 'installed ' + last.installed.join(', ') : 'nothing new to install'}{last.kept.length ? '; already installed ' + last.kept.join(', ') : ''}</div> : null}
         {last && last.failed.length ? <ErrorBox error={'Not installed: ' + last.failed.join(' | ')} /> : null}</div>
     </div>
+  );
+}
+
+// Package signatures: this installation's publisher key (for other installations to trust) and the publishers trusted here.
+function Publishers() {
+  const ws = useWs();
+  const d = useLoad(() => get<{ own: { keyId: string; publicKey: string; publisher: string }; trusted: { keyId: string; name: string; addedBy: string | null; addedAt: string }[]; requireTrusted: boolean }>('/packages/publishers'), []);
+  const [name, setName] = useState('');
+  const [key, setKey] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const add = async () => {
+    setErr(null);
+    try { await post('/packages/publishers', { name, publicKey: key }); setName(''); setKey(''); ws.toast('Publisher trusted', 'success'); d.reload(); } catch (e: any) { setErr(errorText(e)); }
+  };
+  const remove = async (keyId: string) => { try { await del('/packages/publishers/' + keyId); ws.toast('Publisher removed', 'success'); d.reload(); } catch (e: any) { setErr(errorText(e)); } };
+  const setRequire = async (v: boolean) => { try { await api('PUT', '/settings', { packages: { requireTrusted: v } }); d.reload(); } catch (e: any) { setErr(errorText(e)); } };
+  if (d.error) return <div className="pad"><ErrorBox error={d.error} /></div>;
+  if (!d.data) return <Loading />;
+  return (
+    <div className="pad scroll"><div className="narrow">
+      <Panel title="This Installation as Publisher" icon="shield">
+        <p className="dim small">Every package built here is signed with this key (Ed25519). Give the public key to other Eagle Engine installations so they can trust packages from here.</p>
+        <div className="kv small"><div>Publisher</div><div>{d.data.own.publisher}</div><div>Key id</div><div className="mono">{d.data.own.keyId}</div></div>
+        <textarea className="code" rows={4} readOnly value={d.data.own.publicKey} />
+        <div className="row gap mt"><Btn small icon="copy" onClick={() => { bridge.copyText(d.data!.own.publicKey); ws.toast('Public key copied', 'success'); }}>Copy Public Key</Btn></div>
+      </Panel>
+      <Panel title="Trusted Publishers" icon="check">
+        <label className="check"><Toggle value={d.data.requireTrusted} onValue={setRequire} /> Install only packages signed by this installation or a trusted publisher</label>
+        {d.data.trusted.length ? (
+          <table className="table compact mt"><thead><tr><th>Publisher</th><th>Key id</th><th>Added</th><th /></tr></thead>
+            <tbody>{d.data.trusted.map((p) => <tr key={p.keyId}><td>{p.name}</td><td className="mono">{p.keyId}</td><td className="small">{fmtTime(p.addedAt)}{p.addedBy ? ' · ' + p.addedBy : ''}</td><td><Btn small icon="trash" kind="danger" title="Remove" onClick={() => remove(p.keyId)} /></td></tr>)}</tbody></table>
+        ) : <Empty icon="shield">No other publishers are trusted yet.</Empty>}
+        <div className="form-grid mt">
+          <Field label="Publisher name"><Input value={name} onValue={setName} placeholder="e.g. Plant 2" /></Field>
+          <Field label="Public key (PEM)" wide><textarea className="code" rows={4} value={key} onChange={(e) => setKey(e.target.value)} placeholder="-----BEGIN PUBLIC KEY-----" /></Field>
+        </div>
+        {err ? <ErrorBox error={err} /> : null}
+        <Btn kind="primary" icon="plus" disabled={!name.trim() || !key.trim()} onClick={add}>Trust Publisher</Btn>
+      </Panel>
+    </div></div>
   );
 }
 

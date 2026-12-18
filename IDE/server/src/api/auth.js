@@ -20,8 +20,57 @@ r.post('/login', wrap(async (req, res) => {
   if (b.client !== undefined && clients.indexOf(b.client) < 0) throw new HttpError(400, 'Unknown client: ' + String(b.client).slice(0, 40));
   const client = b.client || 'console';
   const result = await auth.login(req, b.username, b.password, client);
+  if (result.mfaRequired) { res.json({ mfaRequired: true, mfaToken: result.mfaToken }); return; }
   if (client === 'console') auth.setCookie(res, result.token, req);
   res.json({ user: result.user, token: client === 'console' ? undefined : result.token, expiresInMin: config.get().security.sessionTimeoutMin });
+}));
+
+// Second sign-in step when two-step sign-in is on: { mfaToken (from /login), code (6 digits or a recovery code) }.
+r.post('/mfa', wrap(async (req, res) => {
+  const b = req.body || {};
+  if (!b.mfaToken || !b.code) throw new HttpError(400, 'The code is required');
+  const result = await auth.loginMfa(req, String(b.mfaToken), String(b.code));
+  if (result.client === 'console') auth.setCookie(res, result.token, req);
+  res.json({ user: result.user, token: result.client === 'console' ? undefined : result.token, expiresInMin: config.get().security.sessionTimeoutMin });
+}));
+
+// Two-step sign-in of the signed-in user: status, set-up (secret + otpauth URI for the QR code), turning it on with a
+// code from the app (returns the recovery codes once), new recovery codes, and turning it off (needs the password).
+const mfa = () => require('../security/mfa');
+async function checkPassword(req, password) {
+  const u = await db.one('SELECT password_hash, auth_source FROM users WHERE id = ?', [req.user.id]);
+  // A directory account proves its password to the directory.
+  let good = false;
+  if (u.auth_source === 'directory') { try { await require('../security/directory').verify(req.user.username, String(password || '')); good = true; } catch (e) { good = false; } }
+  else good = await passwords.verify(String(password || ''), u.password_hash);
+  if (!good) {
+    await audit.violation(req, 'auth.mfa.change', { details: 'Wrong current password' });
+    throw new HttpError(400, 'Current password is incorrect');
+  }
+}
+r.get('/mfa', auth.authenticate, wrap(async (req, res) => res.json(await mfa().status(req.user.id))));
+r.post('/mfa/setup', auth.authenticate, wrap(async (req, res) => {
+  await checkPassword(req, (req.body || {}).password);
+  res.json(await mfa().begin(req.user.id, req.user.username));
+}));
+r.post('/mfa/enable', auth.authenticate, wrap(async (req, res) => {
+  const out = await mfa().enable(req.user.id, (req.body || {}).code);
+  auth.invalidateUser(req.user.id);
+  await audit.change(req, 'auth.mfa.enable', { resourceType: 'user', resourceId: req.user.id });
+  res.json(out);
+}));
+r.post('/mfa/recovery', auth.authenticate, wrap(async (req, res) => {
+  await checkPassword(req, (req.body || {}).password);
+  const codes = await mfa().newRecoveryCodes(req.user.id);
+  await audit.change(req, 'auth.mfa.recovery_codes', { resourceType: 'user', resourceId: req.user.id });
+  res.json({ recoveryCodes: codes });
+}));
+r.post('/mfa/disable', auth.authenticate, wrap(async (req, res) => {
+  await checkPassword(req, (req.body || {}).password);
+  await mfa().disable(req.user.id);
+  auth.invalidateUser(req.user.id);
+  await audit.change(req, 'auth.mfa.disable', { resourceType: 'user', resourceId: req.user.id });
+  res.json({ enabled: false });
 }));
 
 // The Eagle IIMS IDE on the computer Eagle Engine runs on: a one-time challenge, answered with the installation's key
@@ -44,7 +93,8 @@ r.get('/me', auth.authenticate, (req, res) => res.json({ user: req.user, policy:
 
 r.post('/password', auth.authenticate, wrap(async (req, res) => {
   const b = req.body || {};
-  const u = await db.one('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
+  const u = await db.one('SELECT password_hash, auth_source FROM users WHERE id = ?', [req.user.id]);
+  if (u && u.auth_source === 'directory') throw new HttpError(409, 'Your password is kept in the directory: change it there');
   if (!(await passwords.verify(b.currentPassword || '', u.password_hash))) {
     await audit.violation(req, 'auth.password.change', { details: 'Wrong current password' });
     throw new HttpError(400, 'Current password is incorrect');

@@ -1,5 +1,6 @@
 // Organization & Departments (mockup 49): organization tree of the current enterprise, organization chart,
-// departments, positions and statistics. Units are organizations, divisions, departments and teams.
+// departments, positions and statistics. Units are organizations, companies, business units, divisions, departments,
+// teams, branches, locations, warehouses and projects.
 import React, { useEffect, useMemo, useState } from 'react';
 import { del, get, OrgUnit, Position, post, put } from '../api';
 import { Icon } from '@shared/icons';
@@ -7,8 +8,10 @@ import { useSession } from '../store';
 import { Badge, Btn, ConfirmDialog, Empty, ErrorBox, FieldDef, FormDialog, InfoRows, label, Loading, PageHead, Panel, Tabs, useLoad } from '@shared/ui';
 import { consumeArg } from './Dashboard';
 
-const UNIT_TYPES = ['organization', 'division', 'department', 'team'];
-const unitIcon = (t: string) => (t === 'organization' ? 'building' : t === 'division' ? 'factory' : t === 'team' ? 'users' : 'folder');
+const UNIT_TYPES = ['organization', 'company', 'business_unit', 'division', 'department', 'team', 'branch', 'location', 'warehouse', 'project'];
+const UNIT_ICONS: Record<string, string> = { organization: 'building', company: 'building', business_unit: 'layers', division: 'factory', team: 'users', branch: 'sitemap', location: 'map', warehouse: 'boxes', project: 'folder' };
+const unitIcon = (t: string) => UNIT_ICONS[t] || 'folder';
+const plural = (t: string) => { const l = label(t); return /y$/.test(l) ? l.slice(0, -1) + 'ies' : /(ch|sh|s)$/.test(l) ? l + 'es' : l + 's'; };
 
 export default function Organization() {
   const s = useSession();
@@ -33,7 +36,7 @@ export default function Organization() {
     return [
       { key: 'code', label: 'Unit code', required: true, disabled: !creating, hint: 'Letters, digits, _ . - ; unique in the enterprise' },
       { key: 'name', label: 'Name', required: true },
-      { key: 'type', label: 'Unit type', type: 'select', options: UNIT_TYPES },
+      { key: 'type', label: 'Unit type', type: 'select', options: UNIT_TYPES.map((t) => ({ value: t, label: label(t) })) },
       { key: 'parentId', label: 'Parent unit', type: 'select', placeholder: '(top level)', options: units.filter((u) => banned.indexOf(u.id) < 0).map((u) => ({ value: u.id, label: u.name + ' (' + u.code + ')' })) },
       { key: 'manager', label: 'Manager' },
       { key: 'sortOrder', label: 'Sort order', type: 'number' },
@@ -154,7 +157,7 @@ export default function Organization() {
               </>
             ) : (
               <div className="grid2">
-                <InfoRows rows={UNIT_TYPES.map((t) => [label(t) + 's', units.filter((u) => u.unit_type === t).length] as [string, any]).concat([['Positions', positions.length], ['Personnel', totalPeople], ['Inactive units', units.filter((u) => u.status !== 'active').length]])} />
+                <InfoRows rows={UNIT_TYPES.map((t) => [plural(t), units.filter((u) => u.unit_type === t).length] as [string, any]).concat([['Positions', positions.length], ['Personnel', totalPeople], ['Inactive units', units.filter((u) => u.status !== 'active').length]])} />
                 <div>
                   <b>Personnel by unit</b>
                   {units.filter((u) => Number(u.people) > 0).sort((a, b) => b.people - a.people).slice(0, 10).map((u) => (

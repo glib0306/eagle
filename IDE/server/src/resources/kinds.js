@@ -4,8 +4,9 @@ const datamodel = require('./datamodel');
 const apps = require('./apps');
 const visuals = require('./visuals');
 const programConfig = require('../cps/program-config');
+const dmn = require('../ecu/dmn');
 
-const KINDS = ['form', 'page', 'report', 'datamodel', 'api', 'map', 'spreadsheet', 'dashboard', 'ioconfig', 'testsuite', 'app', 'scene', 'cpsconfig'];
+const KINDS = ['form', 'page', 'report', 'datamodel', 'api', 'map', 'spreadsheet', 'dashboard', 'ioconfig', 'testsuite', 'app', 'scene', 'cpsconfig', 'decision', 'plugin', 'component'];
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const SEG_RE = /^(:[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_.-]+)$/;
 const ACTIVITY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,99}$/;
@@ -28,7 +29,8 @@ function validateApi(c) {
   return errors;
 }
 
-function validateContent(kind, content) {
+// code: the resource's own code, when known (a component may not contain itself).
+function validateContent(kind, content, code) {
   if (KINDS.indexOf(kind) < 0) return ['Kind must be one of ' + KINDS.join(', ')];
   if (!content || typeof content !== 'object' || Array.isArray(content)) return ['Content must be a JSON object'];
   if (kind === 'datamodel') return datamodel.validate(content);
@@ -37,6 +39,10 @@ function validateContent(kind, content) {
   if (kind === 'scene') return visuals.validateScene(content);
   if (kind === 'map') return visuals.validateMap(content);
   if (kind === 'cpsconfig') return programConfig.validate(content);
+  if (kind === 'decision') return dmn.validate(content);
+  if (kind === 'plugin') return require('./plugins').validate(content);
+  if (kind === 'component') return require('./components').validate(content, code);
+  if (kind === 'form' || kind === 'page' || kind === 'dashboard') return require('./components').validateControls(content);
   return [];
 }
 

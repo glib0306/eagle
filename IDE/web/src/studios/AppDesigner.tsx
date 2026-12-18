@@ -29,7 +29,7 @@ const RESOURCE_TYPES = ['form', 'dashboard', 'report', 'map', 'scene', 'spreadsh
 const ICONS = ['table', 'form', 'chart', 'report', 'map', 'sheet', 'zap', 'userTask', 'message', 'cart', 'factory', 'boxes', 'users', 'wrench', 'gauge', 'thermo', 'leaf', 'calendar', 'list', 'idcard', 'building', 'cube', 'barcode', 'clock'];
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-interface Screen { id: string; title?: string; icon?: string; type: string; table?: string; columns?: string[]; create?: boolean; edit?: boolean; delete?: boolean; pageSize?: number; orderBy?: string; desc?: boolean; form?: string; resource?: string; activity?: string; program?: string; model?: string; permission?: string }
+interface Screen { id: string; title?: string; icon?: string; type: string; table?: string; columns?: string[]; board?: { column: string; title?: string }; calendar?: { column: string; title?: string }; create?: boolean; edit?: boolean; delete?: boolean; pageSize?: number; orderBy?: string; desc?: boolean; form?: string; resource?: string; activity?: string; program?: string; model?: string; permission?: string }
 interface Group { label: string; icon?: string; screens: string[] }
 
 export default function AppDesigner({ res, content, setContent, readOnly }: DesignerProps) {
@@ -152,9 +152,21 @@ function ScreenEditor({ s, all, update, remove, readOnly, lists, isHome, setHome
           <datalist id="app-perms">{lists.permissions.map((p) => <option key={p.code} value={p.code}>{(p.packageName ? '[' + p.packageName + '] ' : '') + p.description}</option>)}</datalist>
         </Field>
         {s.type === 'table' ? <>
-          <Field label="Table"><Select value={s.table || ''} onValue={(v) => update({ table: v, columns: undefined, orderBy: undefined })} disabled={readOnly} options={lists.tables} placeholder="Choose a table" /></Field>
+          <Field label="Table"><Select value={s.table || ''} onValue={(v) => update({ table: v, columns: undefined, orderBy: undefined, board: undefined, calendar: undefined })} disabled={readOnly} options={lists.tables} placeholder="Choose a table" /></Field>
           <Field label="Sort by"><Select value={s.orderBy || ''} onValue={(v) => update({ orderBy: v })} disabled={readOnly} options={cols.map((x) => x.name)} placeholder="(primary key)" /></Field>
           <Field label="Rows per page"><Input type="number" min={5} max={500} value={s.pageSize || 50} disabled={readOnly} onValue={(v) => update({ pageSize: Math.max(5, Math.min(500, Number(v) || 50)) })} /></Field>
+          <Field label="Board by" hint="Cards in a column per value (a status, choice or state); users drag cards to change it">
+            <Select value={s.board ? s.board.column : ''} disabled={readOnly} placeholder="(no board)" options={cols.filter((x) => !/blob|binary|text$|json/.test(x.type)).map((x) => x.name)}
+              onValue={(v) => update({ board: v ? Object.assign({}, s.board, { column: v }) : undefined })} />
+          </Field>
+          <Field label="Calendar by" hint="Rows placed on a month calendar by this date">
+            <Select value={s.calendar ? s.calendar.column : ''} disabled={readOnly} placeholder="(no calendar)" options={cols.filter((x) => /^(date|datetime|timestamp)$/.test(x.type)).map((x) => x.name)}
+              onValue={(v) => update({ calendar: v ? Object.assign({}, s.calendar, { column: v }) : undefined })} />
+          </Field>
+          {s.board || s.calendar ? <Field label="Card title" hint="The column shown on board cards and calendar entries">
+            <Select value={(s.board && s.board.title) || (s.calendar && s.calendar.title) || ''} disabled={readOnly} placeholder="(name, title or code)" options={cols.map((x) => x.name)}
+              onValue={(v) => update({ board: s.board ? Object.assign({}, s.board, { title: v || undefined }) : undefined, calendar: s.calendar ? Object.assign({}, s.calendar, { title: v || undefined }) : undefined })} />
+          </Field> : null}
           <Field label="Users may"><div className="row gap wrap">
             <label className="check"><Toggle value={!!s.create} disabled={readOnly} onValue={(v) => update({ create: v || undefined })} /> add rows</label>
             <label className="check"><Toggle value={!!s.edit} disabled={readOnly} onValue={(v) => update({ edit: v || undefined })} /> edit rows</label>
@@ -279,7 +291,8 @@ function SelfServiceSection({ c, set, readOnly }: TabProps) {
 function OfflineTab({ c, set, readOnly, lists }: TabProps & { lists: Lists }) {
   const o = c.offline || { enabled: false, tables: [] };
   const setO = (p: any) => set({ offline: Object.assign({}, o, p) });
-  const tables: { table: string; edit?: boolean }[] = Array.isArray(o.tables) ? o.tables : [];
+  const tables: { table: string; edit?: boolean; conflict?: string }[] = Array.isArray(o.tables) ? o.tables : [];
+  const POLICIES = [{ value: 'ask', label: 'Ask the user (Sync screen)' }, { value: 'server', label: 'Keep the row of the server' }, { value: 'device', label: 'Apply the change of the device' }, { value: 'merge', label: 'Merge: keep columns changed on the server' }];
   const acts: string[] = Array.isArray(o.activities) ? o.activities : [];
   const read: string[] = Array.isArray(c.read) ? c.read : [];
   const screenTables: string[] = Array.from(new Set<string>((c.screens || []).filter((s: Screen) => s.type === 'table' && s.table).map((s: Screen) => s.table as string)));
@@ -289,15 +302,18 @@ function OfflineTab({ c, set, readOnly, lists }: TabProps & { lists: Lists }) {
       <p className="dim">The Windows edition (and the web edition where the browser allows it) keep a copy of these tables on the device. Users keep working without the network; their changes are sent when Eagle Engine is reachable again, and conflicting changes are shown on the Sync screen. Tables that these tables refer to come along read-only.</p>
       {o.enabled ? <>
         <table className="grid-table app-off">
-          <thead><tr><th>Table</th><th>Users may change it offline</th><th /></tr></thead>
+          <thead><tr><th>Table</th><th>Users may change it offline</th><th>When the row was changed on the server too</th><th /></tr></thead>
           <tbody>
             {tables.map((t, i) => (
               <tr key={i}><td><Select value={t.table} disabled={readOnly} options={lists.tables} onValue={(v) => setO({ tables: tables.map((x, k) => (k === i ? Object.assign({}, x, { table: v }) : x)) })} /></td>
                 <td><Toggle value={!!t.edit} disabled={readOnly} onValue={(v) => setO({ tables: tables.map((x, k) => (k === i ? Object.assign({}, x, { edit: v || undefined }) : x)) })} /></td>
+                <td className="off-conflict"><Select value={t.conflict || ''} disabled={readOnly || !t.edit} options={[{ value: '', label: 'As the application' }].concat(POLICIES)} onValue={(v) => setO({ tables: tables.map((x, k) => (k === i ? Object.assign({}, x, { conflict: v || undefined }) : x)) })} /></td>
                 <td><Btn small kind="danger" icon="trash" disabled={readOnly} onClick={() => setO({ tables: tables.filter((_, k) => k !== i) })} /></td></tr>
             ))}
           </tbody>
         </table>
+        <div className="row gap app-conflict"><b>Conflicts</b><span className="dim">A change made offline to a row that was also changed on the server:</span>
+          <Select value={o.conflict || 'ask'} disabled={readOnly} options={POLICIES} onValue={(v) => setO({ conflict: v === 'ask' ? undefined : v })} /></div>
         <div className="row gap wrap">
           <Btn small icon="plus" disabled={readOnly} onClick={() => setO({ tables: tables.concat([{ table: lists.tables[0] || '' }]) })}>Add table</Btn>
           {screenTables.filter((t) => !tables.some((x) => x.table === t)).map((t) => <Btn key={t} small icon="plus" disabled={readOnly} onClick={() => setO({ tables: tables.concat([{ table: t }]) })}>{t}</Btn>)}

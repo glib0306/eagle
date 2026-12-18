@@ -23,7 +23,7 @@ r.get('/system/identity', wrap(async (req, res) => {
   const users = db.isConnected() ? await db.one('SELECT COUNT(*) AS n FROM users') : { n: 1 };
   res.json({
     serverName: g.serverName, serverId: g.serverId, version: SERVER_VERSION, language: g.language, timeZone: g.timeZone, wsPort: g.wsPort,
-    startedAt, setupRequired: Number(users.n) === 0, setupAllowed: Number(users.n) === 0 && netutil.isLoopback(req.socket.remoteAddress),
+    apiVersions: [1], startedAt, setupRequired: Number(users.n) === 0, setupAllowed: Number(users.n) === 0 && netutil.isLoopback(req.socket.remoteAddress),
     brand: brand()
   });
 }));

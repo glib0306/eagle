@@ -75,7 +75,8 @@ const MAIN_ZH = {
   'Import an offline pack (.zip)': '导入离线包（.zip）', 'Import an offline pack folder (.eagle-offline)': '导入离线包文件夹（.eagle-offline）',
   'Remove Node project': '删除 Node 项目', 'Remove the IDE\'s copy of this project and what was built from it?': '删除 IDE 中此项目的副本及其构建结果？',
   'Program not found': '未找到程序', 'Cut': '剪切', 'Copy': '复制', 'Paste': '粘贴', 'Select all': '全选',
-  'Create the first administrator on the computer Eagle Engine runs on': '请在运行 Eagle Engine 的计算机上创建第一个管理员'
+  'Create the first administrator on the computer Eagle Engine runs on': '请在运行 Eagle Engine 的计算机上创建第一个管理员',
+  'Close anyway': '仍然关闭', 'Keep editing': '继续编辑', 'This editor has unsaved changes. Close it anyway?': '此编辑器有未保存的更改。仍然关闭吗？'
 };
 const STATE_ZH = { starting: '启动中', running: '运行中', stopping: '停止中', restarting: '重启中', stopped: '已停止', paused: '已暂停' };
 function T(en) {
@@ -91,22 +92,74 @@ function publicSettings() { return Object.assign({}, settings, { lan: lanAddress
 // ---- Eagle Engine connection ----
 let client = null;
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
+// Live messages reach the main window and every editor moved to a window of its own.
+function sendAll(channel, data) { send(channel, data); popouts.forEach((w) => { if (!w.isDestroyed()) w.webContents.send(channel, data); }); }
 function makeClient() {
   if (client) client.closeWs();
   client = new EagleClient({
     client: 'ide',
     host: settings.server.host, apiPort: Number(settings.server.apiPort) || 46101,
-    onMessage: (m) => send('ws:message', m),
-    onState: (s) => send('conn:state', s)
+    onMessage: (m) => sendAll('ws:message', m),
+    onState: (s) => sendAll('conn:state', s)
   });
 }
 
+// Calls come from the main window or from an editor window it opened (signing in and out only from the main window).
+const MAIN_ONLY = ['auth:login', 'auth:mfa', 'auth:local', 'auth:setup', 'auth:logout', 'popout:open'];
+function popoutOf(sender) { let found = null; popouts.forEach((w, id) => { if (!w.isDestroyed() && w.webContents === sender) found = id; }); return found; }
 function handle(name, fn) {
   ipcMain.handle(name, async (e, arg) => {
-    if (!win || e.sender !== win.webContents) throw new Error('Not allowed');
-    return fn(arg || {});
+    const fromMain = !!win && e.sender === win.webContents;
+    if (!fromMain && (MAIN_ONLY.indexOf(name) >= 0 || popoutOf(e.sender) === null)) throw new Error('Not allowed');
+    return fn(arg || {}, e.sender);
   });
 }
+
+// ---- Editors in windows of their own (View › Move editor to a new window) ----
+// One window per tab, kept by tab id. Closing it (or "Back to the main window") returns the tab to the main window.
+const popouts = new Map();
+const MAX_POPOUTS = 8;
+function cleanTab(t) {
+  const s = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const tab = { id: s(t && t.id, 300), kind: s(t && t.kind, 60), ref: s(t && t.ref, 240), title: s(t && t.title, 200), icon: s(t && t.icon, 40) || 'file' };
+  if (!tab.kind || tab.id !== tab.kind + ':' + tab.ref) throw new Error('Not an editor tab');
+  return tab;
+}
+function openPopout(t) {
+  const tab = cleanTab(t);
+  const had = popouts.get(tab.id);
+  if (had && !had.isDestroyed()) { if (had.isMinimized()) had.restore(); had.focus(); return { id: tab.id, existing: true }; }
+  if (popouts.size >= MAX_POPOUTS) throw new Error('At most ' + MAX_POPOUTS + ' editor windows are open at a time');
+  const b = win && !win.isDestroyed() ? win.getBounds() : { x: 80, y: 80, width: 1600, height: 960 };
+  const w = new BrowserWindow({
+    width: Math.min(1200, b.width), height: Math.min(820, b.height), x: b.x + 60 + popouts.size * 30, y: b.y + 60 + popouts.size * 30,
+    minWidth: 640, minHeight: 420, backgroundColor: '#07101f', show: false, autoHideMenuBar: true,
+    icon: fs.existsSync(ICON) ? ICON : undefined, title: tab.title + ' - Eagle IIMS IDE',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
+  });
+  w.setMenu(null);
+  editMenu(w, T);
+  w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.on('page-title-updated', (e) => e.preventDefault());
+  // Unsaved changes: the page asks to stay (beforeunload); the person decides.
+  w.webContents.on('will-prevent-unload', (e) => {
+    const c = dialog.showMessageBoxSync(w, { type: 'question', buttons: [T('Close anyway'), T('Keep editing')], defaultId: 1, cancelId: 1, title: tab.title, message: T('This editor has unsaved changes. Close it anyway?') });
+    if (c === 0) e.preventDefault();
+  });
+  let focusMain = false;
+  w.on('closed', () => {
+    popouts.delete(tab.id);
+    send('popout:docked', { tab, focus: focusMain });
+    if (focusMain && win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+  });
+  w.eagleDock = () => { focusMain = true; w.close(); };
+  popouts.set(tab.id, w);
+  w.once('ready-to-show', () => { if (SMOKE) w.showInactive(); else w.show(); });
+  if (fs.existsSync(WEB_INDEX)) w.loadFile(WEB_INDEX, { hash: 'popout=' + encodeURIComponent(JSON.stringify(tab)) });
+  return { id: tab.id, existing: false };
+}
+function closePopouts() { popouts.forEach((w) => { if (!w.isDestroyed()) w.destroy(); }); popouts.clear(); }
 
 function registerIpc() {
   handle('settings:get', () => publicSettings());
@@ -124,8 +177,16 @@ function registerIpc() {
   });
 
   handle('server:identity', () => client.identity());
+  // Eagle Engine servers on the local network that allow this computer (lib/discovery.js; off until a server turns it on).
+  handle('server:discover', (a) => require('./lib/discovery').find({ port: Number(a.port) > 0 && Number(a.port) < 65536 ? Number(a.port) : 46109, timeoutMs: 1500 }));
   handle('auth:login', async (a) => {
     const r = await client.login(String(a.username || ''), String(a.password || ''));
+    if (r.mfaRequired) return r;
+    settings.lastUser = r.user.username; saveSettings();
+    return r;
+  });
+  handle('auth:mfa', async (a) => {
+    const r = await client.loginMfa(String(a.mfaToken || ''), String(a.code || ''));
     settings.lastUser = r.user.username; saveSettings();
     return r;
   });
@@ -148,7 +209,37 @@ function registerIpc() {
     settings.lastUser = r.user.username; saveSettings();
     return r;
   });
-  handle('auth:logout', () => client.logout());
+  handle('auth:logout', () => { closePopouts(); return client.logout(); });
+  handle('popout:open', (a) => openPopout(a.tab));
+  handle('popout:list', () => Array.from(popouts.keys()));
+  handle('popout:focus', (a) => { const w = popouts.get(String(a.id || '')); if (!w || w.isDestroyed()) return false; if (w.isMinimized()) w.restore(); w.focus(); return true; });
+  // From an editor window: back to the main window, or an item it links to opened there.
+  handle('popout:dock', (a, sender) => { const id = popoutOf(sender); if (id === null) return false; popouts.get(id).eagleDock(); return true; });
+  handle('popout:openInMain', (a) => {
+    const tab = cleanTab(a.tab);
+    send('popout:open', { tab });
+    if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+    return true;
+  });
+  // Test runs only: what each editor window shows; with click, a button of that window (by its text) is pressed first.
+  if (SMOKE) handle('popout:probe', async (a) => {
+    const w = a.click && popouts.get(String(a.id || ''));
+    // The click runs after this call returns: it may close the window, and a closing window never answers.
+    if (w) return w.webContents.executeJavaScript('(() => { const b = Array.from(document.querySelectorAll("button")).find((x) => x.innerText.trim() === ' + JSON.stringify(String(a.click)) + '); if (b) setTimeout(() => b.click(), 50); return !!b; })()');
+    const read = (p) => Promise.race([p.webContents.executeJavaScript('document.body.innerText.slice(0, 2000)'), new Promise((r) => setTimeout(() => r(''), 3000))]).catch(() => '');
+    return Promise.all(Array.from(popouts.entries()).filter(([, p]) => !p.isDestroyed()).map(async ([id, p]) => ({ id, title: p.getTitle(), text: await read(p) })));
+  });
+  // Test runs only: a screenshot of the main window into IDE_SMOKE_SHOTDIR (documentation pictures; tutorial).
+  if (SMOKE) handle('smoke:shot', async (a) => {
+    const dir = process.env.IDE_SMOKE_SHOTDIR; const name = String((a && a.name) || '').replace(/[^\w.-]+/g, '_');
+    if (!dir || !name) return false;
+    fs.mkdirSync(dir, { recursive: true });
+    win.webContents.invalidate(); await new Promise((r) => setTimeout(r, 300));
+    const img = await win.webContents.capturePage(); let png = img.isEmpty() ? null : img.toPNG();
+    if (!png) { const dbg = win.webContents.debugger; if (!dbg.isAttached()) dbg.attach('1.3'); png = Buffer.from((await dbg.sendCommand('Page.captureScreenshot', { format: 'png', fromSurface: true })).data, 'base64'); }
+    fs.writeFileSync(path.join(dir, name + '.png'), png);
+    return true;
+  });
   handle('auth:state', () => ({ loggedIn: !!client.token, user: client.user, ws: client.wsState, server: settings.server }));
   // Eagle Engine's QR code license, checked here (signature); its role
   // decides which studios the IDE opens.
@@ -341,6 +432,8 @@ function registerIpc() {
   handle('exec:watch', (a) => { if (client && client.watchExecution) client.watchExecution(Number(a.id), !!a.on); return true; });
 
   ipcMain.on('window', (e, cmd) => {
+    const pid = popoutOf(e.sender);
+    if (pid !== null) { const w = popouts.get(pid); if (cmd === 'close') w.close(); else if (cmd === 'minimize') w.minimize(); else if (cmd === 'devtools') w.webContents.toggleDevTools(); return; }
     if (!win || e.sender !== win.webContents) return;
     if (cmd === 'minimize') win.minimize();
     else if (cmd === 'maximize') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
@@ -493,7 +586,7 @@ function createWindow() {
     e.preventDefault(); win.hide();
     if (!trayHint) { trayHint = true; tray.displayBalloon({ iconType: 'info', title: T('Eagle Engine is still running'), content: T('The Eagle IIMS IDE stays in the tray and keeps serving. Use its menu to open the IDE, or exit to stop Eagle Engine.') }); }
   });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; closePopouts(); });
   if (!fs.existsSync(WEB_INDEX)) {
     win.loadURL('data:text/html,<body style="background:#07101f;color:#cfe;font:14px Segoe UI;padding:40px">Eagle IIMS IDE is not built. Run: npm run build</body>');
   } else win.loadFile(WEB_INDEX);
@@ -526,7 +619,7 @@ const WALK = `(async () => {
     if (subTabs.length) { subTabs[0].click(); await sleep(300); }
     if (b.dataset.group !== 'develop') continue;
     const rows = Array.from(visible().querySelectorAll('tr.clickable'));
-    for (const r of rows) { r.click(); await sleep(1800); check('item ' + r.innerText.replace(/\\s+/g, ' ').slice(0, 60)); report.tabs.push(r.innerText.replace(/\\s+/g, ' ').slice(0, 60)); closeModals(); b.click(); await sleep(300); }
+    for (const r of rows) { r.click(); await sleep(1800); for (let w = 0; w < 30; w++) { const p = visible(); if (p && p.innerText.trim()) break; await sleep(200); } check('item ' + r.innerText.replace(/\\s+/g, ' ').slice(0, 60)); report.tabs.push(r.innerText.replace(/\\s+/g, ' ').slice(0, 60)); closeModals(); b.click(); await sleep(300); }
   }
   return report;
 })()`;
@@ -534,7 +627,7 @@ const WALK = `(async () => {
 function runSmoke() {
   const out = (o) => { fs.writeFileSync(SMOKE, JSON.stringify(o)); app.exit(o.ok ? 0 : 1); };
   const walk = !!process.env.IDE_SMOKE_USER;
-  const t = setTimeout(() => out({ ok: false, error: 'timeout' }), walk ? 1800000 : process.env.IDE_SMOKE_SCRIPT ? 180000 : 30000);
+  const t = setTimeout(() => out({ ok: false, error: 'timeout' }), walk ? 1800000 : process.env.IDE_SMOKE_SCRIPT ? (Number(process.env.IDE_SMOKE_TIMEOUT) || 180000) : 30000);
   const pageErrors = [];
   win.webContents.on('console-message', (e, level, message, line, source) => {
     if (level >= 3) pageErrors.push(message + ' (' + path.basename(source || '') + ':' + line + ')');
@@ -556,6 +649,8 @@ function runSmoke() {
       if (process.env.IDE_SMOKE_SCRIPT) {
         win.setSize(1600, 960); win.showInactive(); // real layout, so pointer coordinates and sizes are meaningful
         if (walk) await win.webContents.executeJavaScript('document.querySelector(".etab .x") && Array.from(document.querySelectorAll(".etab .x")).forEach((b) => b.click())');
+        // Test runs only: steps that need the signed-in user's password (e.g. My account) read it here.
+        if (process.env.IDE_SMOKE_PASS) await win.webContents.executeJavaScript('window.__smokePass = ' + JSON.stringify(process.env.IDE_SMOKE_PASS));
         scenarios = await win.webContents.executeJavaScript(fs.readFileSync(process.env.IDE_SMOKE_SCRIPT, 'utf8'));
       }
       clearTimeout(t);

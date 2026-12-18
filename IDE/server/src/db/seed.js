@@ -45,6 +45,12 @@ const PERMISSIONS = [
   ['models.run', 'Models', 'Get predictions from deployed models (API and activities)'],
   ['database.view', 'Database', 'View business data models and the data in BizDB application tables'],
   ['database.manage', 'Database', 'Apply data models and change data in BizDB application tables'],
+  ['datasources.manage', 'Database', 'Connect external local databases (MySQL / MariaDB) and choose the tables Eagle may read'],
+  ['documents.view', 'Documents', 'Find, read and download documents (and those attached to rows the user may read)'],
+  ['documents.manage', 'Documents', 'Upload documents and new versions, change their details, folders and the trash'],
+  ['reports.manage', 'Reports', 'Schedule reports that run by themselves and save their Excel or CSV file in Documents'],
+  ['ai.use', 'AI', 'Use the local AI model through Eagle Engine\'s AI gateway (nothing is sent to the internet)'],
+  ['ai.manage', 'AI', 'Register, import, test, enable and disable local AI models; view the inference log and its usage'],
   ['integrations.manage', 'Integration', 'Manage external integrations'],
   ['backup.manage', 'Backup', 'Create and download database backups'],
   ['backup.restore', 'Backup', 'Restore BizDB from a backup (a safety backup is taken first)'],
@@ -63,7 +69,7 @@ const PERMISSIONS = [
 const VIEW = PERMISSIONS.map((p) => p[0]).filter((c) => /\.view$/.test(c));
 const DEV = ['server.view', 'projects.view', 'projects.manage', 'packages.view', 'packages.manage', 'activities.view', 'activities.manage',
   'scripts.view', 'scripts.manage', 'workflows.view', 'workflows.manage', 'events.publish', 'executions.view', 'executions.run',
-  'executions.control', 'triggers.manage', 'devices.view', 'logs.view', 'monitoring.view', 'services.view', 'database.view', 'database.manage', 'models.view', 'models.manage', 'models.run'];
+  'executions.control', 'triggers.manage', 'devices.view', 'logs.view', 'monitoring.view', 'services.view', 'database.view', 'database.manage', 'models.view', 'models.manage', 'models.run', 'documents.view', 'documents.manage', 'reports.manage', 'ai.use'];
 
 const ROLES = [
   ['system_admin', 'System Administrator', 'Full control of Eagle Engine', ['*']],
@@ -74,10 +80,31 @@ const ROLES = [
   ['production_manager', 'Production Manager', 'Runs production and authorises equipment commands',
     ['server.view', 'executions.view', 'executions.run', 'executions.control', 'devices.view', 'devices.command', 'alarms.acknowledge', 'monitoring.view', 'services.view', 'workflows.view', 'activities.view', 'logs.view', 'events.publish', 'tasks.assign', 'models.view', 'models.run']],
   ['production_operator', 'Production Operator', 'Runs production activities', ['server.view', 'executions.view', 'executions.run', 'devices.view', 'alarms.acknowledge', 'monitoring.view', 'models.run']],
-  ['quality_inspector', 'Quality Inspector', 'Runs quality activities', ['server.view', 'executions.view', 'executions.run', 'devices.view', 'monitoring.view', 'iso.view', 'quality.manage']],
+  ['quality_inspector', 'Quality Inspector', 'Runs quality activities', ['server.view', 'executions.view', 'executions.run', 'devices.view', 'monitoring.view', 'iso.view', 'quality.manage', 'documents.view', 'documents.manage']],
   ['warehouse_operator', 'Warehouse Operator', 'Runs warehouse activities', ['server.view', 'executions.view', 'executions.run']],
   ['maintenance_engineer', 'Maintenance Engineer', 'Maintains equipment and devices',
     ['server.view', 'devices.view', 'devices.manage', 'devices.command', 'alarms.acknowledge', 'monitoring.view', 'logs.view', 'executions.view', 'services.view']],
+  // The starting roles of the SRS (section 14); Platform Owner is System Administrator, Platform Administrator is
+  // Enterprise Administrator. Every role can be changed or copied by the organization.
+  ['no_code_developer', 'No-Code Developer', 'Creates applications visually: data models, forms, pages, workflows and reports, without scripts',
+    ['server.view', 'projects.view', 'projects.manage', 'packages.view', 'activities.view', 'workflows.view', 'workflows.manage', 'scripts.view',
+      'executions.view', 'executions.run', 'database.view', 'database.manage', 'documents.view', 'reports.manage', 'triggers.manage', 'ai.use']],
+  ['database_admin', 'Database Administrator', 'Manages BizDB, data models, external databases, backups and restores',
+    ['server.view', 'projects.view', 'database.view', 'database.manage', 'datasources.manage', 'backup.manage', 'backup.restore', 'logs.view', 'monitoring.view', 'audit.view']],
+  ['security_admin', 'Security Administrator', 'Manages users, roles, the security policy, directory sign-in and the audit trail',
+    ['server.view', 'settings.view', 'users.view', 'users.manage', 'roles.manage', 'security.manage', 'audit.view', 'logs.view', 'monitoring.view', 'iso.view']],
+  ['infrastructure_admin', 'Infrastructure Administrator', 'Runs Eagle Engine: services, settings, updates, deployment, backups and monitoring',
+    ['server.view', 'server.control', 'settings.view', 'settings.manage', 'services.view', 'services.control', 'monitoring.view', 'logs.view', 'logs.manage',
+      'packages.view', 'packages.deploy', 'updates.manage', 'backup.manage', 'backup.restore', 'integrations.manage', 'projects.view']],
+  ['ai_admin', 'AI Administrator', 'Manages the local AI models, the knowledge base and prediction models',
+    ['server.view', 'ai.use', 'ai.manage', 'models.view', 'models.manage', 'models.run', 'documents.view', 'logs.view', 'monitoring.view']],
+  ['hardware_engineer', 'Hardware Engineer', 'Registers and configures devices, gateways, channels and integrations; commands equipment',
+    ['server.view', 'devices.view', 'devices.manage', 'devices.command', 'alarms.acknowledge', 'integrations.manage', 'monitoring.view', 'logs.view', 'executions.view']],
+  ['business_manager', 'Business Manager', 'Administers the business applications, their configuration and the organization',
+    ['server.view', 'business.view', 'business.manage', 'appconfig.view', 'appconfig.manage', 'enterprise.view', 'enterprise.manage', 'personnel.manage',
+      'executions.view', 'executions.run', 'tasks.assign', 'messages.broadcast', 'reports.manage', 'documents.view', 'documents.manage']],
+  ['end_user', 'End User', 'Uses the applications assigned to the user', ['executions.view', 'executions.run', 'documents.view']],
+  ['auditor', 'Auditor', 'Authorised read-only review of everything, including the audit trail and the ISO evidence', VIEW.slice()],
   ['read_only', 'Read-only User', 'Read-only access', VIEW.filter((c) => ['users.view', 'audit.view', 'logs.view', 'iso.view'].indexOf(c) < 0)]
 ];
 
@@ -89,6 +116,7 @@ const SYSTEM_EVENTS = [
   ['device.measurement', 'Measurement received', 'cps'],
   ['device.alarm', 'Equipment alarm raised', 'cps'],
   ['device.alarm.cleared', 'Equipment alarm cleared', 'cps'],
+  ['device.scan', 'Code scanned (RFID, barcode, QR)', 'cps'],
   ['device.command.acknowledged', 'Command acknowledged', 'cps'],
   ['device.command.failed', 'Command failed', 'cps'],
   ['cps.alarm.raised', 'CPS alarm raised', 'cps'],

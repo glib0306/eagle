@@ -10,6 +10,7 @@ const EnterprisePage = lazy(() => import('./pages/Enterprise'));
 const Organization = lazy(() => import('./pages/Organization'));
 const UsersPage = lazy(() => import('./pages/Users'));
 const Roles = lazy(() => import('./pages/Roles'));
+const Groups = lazy(() => import('./pages/Groups'));
 const Business = lazy(() => import('./pages/Business'));
 const AppConfig = lazy(() => import('./pages/AppConfig'));
 const Monitoring = lazy(() => import('./pages/Monitoring'));
@@ -21,6 +22,13 @@ const SystemAdmin = lazy(() => import('./pages/SystemAdmin'));
 const LicensePage = lazy(() => import('./pages/License'));
 const BuildCenter = lazy(() => import('./pages/BuildCenter'));
 const IsoConformance = lazy(() => import('./pages/IsoConformance'));
+const Documents = lazy(() => import('./pages/Documents'));
+const ReportSchedules = lazy(() => import('./pages/ReportSchedules'));
+const AccessPolicies = lazy(() => import('./pages/AccessPolicies'));
+const Traceability = lazy(() => import('./pages/Traceability'));
+const Docs = lazy(() => import('./pages/Docs'));
+const Performance = lazy(() => import('./pages/Performance'));
+const AiModels = lazy(() => import('./pages/AiModels'));
 // Loads every page in the background (studios/index.tsx preloadEditors), so a page opens at once.
 export function preloadPages() { return Promise.all([
   () => import('./pages/Dashboard'),
@@ -28,6 +36,7 @@ export function preloadPages() { return Promise.all([
   () => import('./pages/Organization'),
   () => import('./pages/Users'),
   () => import('./pages/Roles'),
+  () => import('./pages/Groups'),
   () => import('./pages/Business'),
   () => import('./pages/AppConfig'),
   () => import('./pages/Monitoring'),
@@ -40,7 +49,14 @@ export function preloadPages() { return Promise.all([
   () => import('./pages/BuildCenter'),
   () => import('./pages/AndroidBuild'),
   () => import('./pages/NodeBuild'),
-  () => import('./pages/IsoConformance')
+  () => import('./pages/IsoConformance'),
+  () => import('./pages/Documents'),
+  () => import('./pages/ReportSchedules'),
+  () => import('./pages/AccessPolicies'),
+  () => import('./pages/Traceability'),
+  () => import('./pages/Docs'),
+  () => import('./pages/Performance'),
+  () => import('./pages/AiModels')
 ].map((f) => f().catch(() => null))); }
 
 function Page({ page, local }: { page: PageId; local?: boolean }) {
@@ -52,6 +68,7 @@ function Page({ page, local }: { page: PageId; local?: boolean }) {
     case 'organization': return <Organization />;
     case 'users': return <UsersPage />;
     case 'roles': return <Roles />;
+    case 'groups': return <Groups />;
     case 'business': return <Business />;
     case 'erp': return <AppConfig key="erp" domain="erp" />;
     case 'mes': return <AppConfig key="mes" domain="mes" />;
@@ -63,6 +80,13 @@ function Page({ page, local }: { page: PageId; local?: boolean }) {
     case 'system': return <SystemAdmin local={!!local} />;
     case 'license': return <LicensePage />;
     case 'iso': return <IsoConformance />;
+    case 'documents': return <Documents />;
+    case 'reportSchedules': return <ReportSchedules />;
+    case 'accessPolicies': return <AccessPolicies />;
+    case 'traceability': return <Traceability />;
+    case 'docs': return <Docs />;
+    case 'performance': return <Performance />;
+    case 'aiModels': return <AiModels />;
     case 'build': return <BuildArg />;
     default: return <Dashboard />;
   }

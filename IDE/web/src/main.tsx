@@ -1,6 +1,7 @@
 // Eagle IIMS IDE renderer entry point.
 import { createRoot } from 'react-dom/client';
 import { configureLogo } from '@shared/icons';
+import { startA11y } from '@shared/a11y';
 import App from './App';
 import { initLanguage } from './lib/i18n';
 // The look chosen on this computer, on <html> before the first paint.
@@ -16,3 +17,5 @@ window.addEventListener('unhandledrejection', (e) => { console.error('Unhandled 
 // English or Chinese, as last chosen on this computer: applied before the first paint.
 initLanguage();
 createRoot(document.getElementById('root')!).render(<App />);
+// Names for icon buttons, unlabelled fields and page regions, for screen readers (SRS 5.4).
+startA11y();

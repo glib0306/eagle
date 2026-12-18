@@ -1,9 +1,11 @@
 // Eagle IIMS IDE shell: sign-in, title bar with menu and toolbar, the activity rail (Develop, Operate, Administer, Publish),
 // Solution Explorer, tabbed designers, Output / Problems panel, command palette and status bar.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { bridge, get, post, ServerLicense, Settings, User, Project, Activity, Script, Workflow, Resource, errorText } from './api';
+import { bridge, get, post, ServerLicense, Settings, User, Project, Activity, Script, Workflow, Resource, FoundServer, errorText } from './api';
 import { Icon, EagleLogo } from '@shared/icons';
-import { WorkspaceProvider, TabScope, useWs, useLoad, Tab, tabId } from './store';
+import { WorkspaceProvider, TabScope, useWs, useLoad, Tab, tabId, reopenTabsEnabled, setReopenTabs } from './store';
+import { NotificationCenter, AssistantPanel } from './shell';
+import GenerateAppDialog from './studios/GenerateApp';
 import { Btn, Field, Input, Modal, PromptDialog, Select, ErrorBox, fmtTime, useRun } from './ui';
 import { RES_KINDS, CATALOG_KINDS, STUDIOS, DESIGNER_TITLES, kindInfo, defaultContent, commandsFor, Commands } from './kinds';
 import { Editor, preloadEditors } from './studios';
@@ -15,6 +17,7 @@ import { compile, emptyLogic } from './lib/logic';
 import { useExpert, setExpert } from './lib/expert';
 import { LANGUAGES, Language, language as currentLanguage, onLanguage, setLanguage } from './lib/i18n';
 import { LicenseInstall, MachineId } from '@shared/license';
+import { AccountDialog } from './Account';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -27,8 +30,68 @@ export default function App() {
   const logout = useCallback(() => { bridge.logout().finally(() => setUser(null)); }, []);
   if (!bridge) return <div className="login"><div className="login-card"><ErrorBox error="Eagle IIMS IDE must be started as its desktop application (EagleIDE.exe)." /></div></div>;
   if (!settings) return <div className="login" />;
+  if (POPOUT) {
+    // An editor in a window of its own: signed in through the main window, or closed.
+    if (!user) return <div className="login"><div className="login-card"><ErrorBox error="Sign in to the Eagle IIMS IDE in its main window first." /></div></div>;
+    return <WorkspaceProvider user={user} initialSettings={settings} onLogout={closeWindow} popout={POPOUT}><AdminSession user={user} onLogout={closeWindow}><PopoutShell /></AdminSession></WorkspaceProvider>;
+  }
   if (!user) return <Login settings={settings} onSettings={setSettings} onLogin={setUser} />;
   return <WorkspaceProvider user={user} initialSettings={settings} onLogout={logout}><AdminSession user={user} onLogout={logout}><Shell /></AdminSession></WorkspaceProvider>;
+}
+
+// The tab this window shows when the main window moved it to a window of its own (#popout=<tab as JSON>).
+const POPOUT: Tab | null = (() => {
+  const m = typeof window !== 'undefined' && window.location ? /^#popout=(.+)$/.exec(window.location.hash) : null;
+  if (!m) return null;
+  try {
+    const t = JSON.parse(decodeURIComponent(m[1]));
+    return t && typeof t.kind === 'string' && typeof t.ref === 'string' ? { id: tabId(t.kind, t.ref), kind: t.kind, ref: t.ref, title: String(t.title || t.ref), icon: String(t.icon || 'file') } : null;
+  } catch (e) { return null; }
+})();
+const closeWindow = () => bridge.window('close');
+
+function PopoutShell() {
+  const ws = useWs();
+  const tab = ws.tabs[0];
+  const dirty = !!(tab && tab.dirty);
+  useEffect(() => { if (tab) document.title = tab.title + ' - Eagle IIMS IDE'; }, [tab]);
+  // Unsaved changes: closing the window asks first (main.js shows the question).
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [dirty]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!tab || !e.ctrlKey) return;
+      const key = e.key.toLowerCase();
+      const c = commandsFor(tab.id);
+      const run = (f?: () => void) => { if (f) { e.preventDefault(); f(); } };
+      if (key === 's') { e.preventDefault(); run(c.save); }
+      else if (key === 'z' && !e.shiftKey) run(c.undo);
+      else if (key === 'y' || (key === 'z' && e.shiftKey)) run(c.redo);
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [tab]);
+  if (!tab) return null;
+  const st = ws.status;
+  return (
+    <div className="app popout-app" data-popout={tab.id}>
+      <div className="popout-head">
+        <Icon name={tab.icon} size={15} /><b>{tab.title}</b>{dirty ? <i className="dirty" title="Unsaved changes" /> : null}
+        <span className="grow" />
+        <span className={'popout-conn ' + ws.ws} title="Eagle Engine connection">{ws.ws === 'open' ? 'Connected' : ws.ws === 'connecting' ? 'Connecting…' : 'Not connected'}</span>
+        <Btn small icon="columns" onClick={() => { bridge.popoutDock().catch(() => undefined); }}>Back to the main window</Btn>
+      </div>
+      <main className="editor-area">
+        <div className="editor-host"><div className="editor-pane" style={{ display: 'flex' }} data-tab={tab.id}><TabScope id={tab.id}><Editor tab={tab} active /></TabScope></div></div>
+      </main>
+      {Object.keys(st).length ? <div className="popout-status">{Object.keys(st).map((k) => <span key={k}>{k}: {st[k]}</span>)}</div> : null}
+      <div className="toasts">{ws.toasts.map((t) => <div key={t.id} className={'toast ' + t.level}><Icon name={t.level === 'error' ? 'alert' : t.level === 'success' ? 'check' : 'info'} size={16} />{t.text}</div>)}</div>
+    </div>
+  );
 }
 
 // The administration session (users, roles, organisation, server) shares the sign-in; its pages open as IDE tabs.
@@ -69,12 +132,17 @@ let localTried = false;
 function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettings(s: Settings): void; onLogin(u: User): void }) {
   const [host, setHost] = useState(settings.server.host);
   const [port, setPort] = useState(String(settings.server.apiPort));
+  // Eagle Engine servers found on the local network ('searching' while asking).
+  const [found, setFound] = useState<FoundServer[] | 'searching' | null>(null);
   const [username, setUsername] = useState(settings.lastUser || '');
   const [password, setPassword] = useState('');
+  // Two-step sign-in: after a right password, the challenge and the code from the authenticator app.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [server, setServer] = useState<any>(null);
-  const [lic, setLic] = useState<ServerLicense | null>(null);
+  const [lic, setLic] = useState<ServerLicense | null | undefined>(undefined); // undefined: not checked yet
   // First-run setup (Eagle Engine has no users yet): the first System Administrator, created on this computer.
   const [first, setFirst] = useState({ username: 'admin', displayName: 'System Administrator', email: '', password: '', confirm: '' });
   // While the Eagle Engine on this computer is still starting (about 20 s after Windows starts the IDE), the sign-in
@@ -98,14 +166,25 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
     try { setLic(await bridge.license()); } catch (e) { setLic(null); }
   }, []);
   useEffect(() => { check(); return () => clearTimeout(retry.current); }, [check]);
+  const find = () => {
+    setFound('searching');
+    bridge.discover().then(setFound).catch(() => setFound([]));
+  };
+  const pickServer = (f: FoundServer) => {
+    const h = f.address;
+    const p = f.apiPort || 46101;
+    setHost(h); setPort(String(p)); setFound(null);
+    bridge.setSettings({ server: { host: h, apiPort: p } }).then((st) => { onSettings(st); check(); });
+  };
   // Eagle Engine on this computer: sign in without a password, once per IDE start (after Sign Out the form stays).
   const [auto, setAuto] = useState<'idle' | 'busy' | 'done'>(localTried ? 'done' : 'idle');
   useEffect(() => {
-    if (auto !== 'idle' || !server || server.error || server.starting || server.setupRequired || !bridge.localLogin) return;
+    // Not before the license is known and usable: without one Eagle Engine refuses it, and the error would stay on screen.
+    if (auto !== 'idle' || !server || server.error || server.starting || server.setupRequired || !bridge.localLogin || lic === undefined || (lic && !lic.usable)) return;
     localTried = true; setAuto('busy');
     bridge.localLogin().then((r) => { if (r && r.user) onLogin(r.user); else setAuto('done'); })
       .catch((x: any) => { setErr(x.message); setAuto('done'); });
-  }, [server, auto, onLogin]);
+  }, [server, lic, auto, onLogin]);
   useEffect(() => {
     const b: any = bridge;
     return b.onLocalServer ? b.onLocalServer(() => { setServer((x: any) => { if (x && x.starting) check(); return x; }); }) : undefined;
@@ -113,6 +192,15 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
   const ready = !!server && !server.error && !server.starting;
   const needLicense = ready && !!lic && !lic.usable;
   const needSetup = ready && !!server.setupRequired;
+  // A license installed meanwhile (here, or with "eagle-engine --license") clears the error it caused;
+  // while there is none, check every 5 s (Eagle Engine re-reads its license file within 5 s).
+  const usable = !!lic && lic.usable;
+  useEffect(() => { if (usable) setErr(null); }, [usable]);
+  useEffect(() => {
+    if (!needLicense) return undefined;
+    const t = setInterval(() => { bridge.license().then(setLic).catch(() => { /* next time */ }); }, 5000);
+    return () => clearInterval(t);
+  }, [needLicense]);
   const createAdmin = async () => {
     setErr(null);
     if (!/^[A-Za-z0-9_.-]{3,64}$/.test(first.username.trim())) { setErr('The user name has 3 to 64 characters: letters, digits, _ . -'); return; }
@@ -127,11 +215,19 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
     e.preventDefault();
     if (needSetup) { if (!needLicense && server.setupAllowed) createAdmin(); return; }
     setBusy(true); setErr(null);
+    if (mfaToken) {
+      try { const r = await bridge.loginMfa(mfaToken, code.trim()); onLogin(r.user); } catch (x: any) {
+        setErr(x.message); setCode('');
+        if (/expired|again/i.test(x.message)) { setMfaToken(null); setPassword(''); }
+      } finally { setBusy(false); }
+      return;
+    }
     try {
       if (host !== settings.server.host || Number(port) !== settings.server.apiPort) {
         onSettings(await bridge.setSettings({ server: { host: host.trim(), apiPort: Number(port) || 46101 } }));
       }
       const r = await bridge.login(username.trim(), password);
+      if (r.mfaRequired) { setMfaToken(r.mfaToken); setCode(''); return; }
       onLogin(r.user);
     } catch (x: any) { setErr(x.message); check(); } finally { setBusy(false); }
   };
@@ -149,7 +245,17 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
           <Icon name={server && server.starting ? 'clock' : server && !server.error ? 'check' : 'alert'} size={16} />
           {!server ? 'Checking Eagle Engine…' : server.starting ? <span><span>Starting Eagle Engine on this computer…</span>{server.progress ? <span className="muted"> {server.progress}</span> : null}</span> : server.error ? server.error : server.serverName + ' · Eagle Engine ' + server.version + (server.setupRequired ? ' · no administrator yet' : ' · online')}
           <button type="button" className="link" onClick={check}>Retry</button>
+          <button type="button" className="link find-servers" onClick={find} disabled={found === 'searching'}>Find on the network</button>
         </div>
+        {found && found !== 'searching' ? (
+          <div className="found-servers">
+            {found.length ? found.map((f) => (
+              <button type="button" key={f.serverId + '@' + f.host} className="found-server" data-server={f.serverId} onClick={() => pickServer(f)}>
+                <Icon name="server" size={15} /><b>{f.name}</b><span className="dim">{f.host} · {f.address}:{f.apiPort} · {f.serverId} · {f.version}</span>
+              </button>
+            )) : <div className="dim small">No Eagle Engine answered. Its administrator turns on network discovery (Security › Policy › Network Access), or type its address.</div>}
+          </div>
+        ) : null}
         {lic ? <div className={'server-line ' + (lic.usable ? 'ok' : 'bad')}>
           <Icon name={lic.usable ? 'key' : 'lock'} size={16} />
           {lic.usable && lic.license ? 'License: ' + lic.license.roleLabel + ' role' + (lic.license.licensee ? ' · ' + lic.license.licensee : '') : lic.reason}
@@ -175,7 +281,16 @@ function Login({ settings, onSettings, onLogin }: { settings: Settings; onSettin
           </div>
           {err ? <ErrorBox error={err} /> : null}
           <Btn type="submit" kind="primary" busy={busy} disabled={needLicense || !first.username.trim() || !first.password || !first.confirm}>Create administrator and sign in</Btn>
-        </div> : <div className="server-line bad"><Icon name="alert" size={16} />Eagle Engine has no users yet. Create the first administrator in the Eagle IIMS IDE on the computer Eagle Engine runs on.</div>) : <>
+        </div> : <div className="server-line bad"><Icon name="alert" size={16} />Eagle Engine has no users yet. Create the first administrator in the Eagle IIMS IDE on the computer Eagle Engine runs on.</div>) : mfaToken ? <div className="mfa-step">
+          <h3><Icon name="shield" size={16} />Two-step sign-in</h3>
+          <p className="dim">Enter the 6-digit code that the authenticator app on your phone shows for {username.trim()}. Lost the phone? Enter one of your recovery codes instead.</p>
+          <Field label="Sign-in code"><Input name="mfa-code" autoFocus value={code} onValue={setCode} autoComplete="one-time-code" inputMode="numeric" /></Field>
+          {err ? <ErrorBox error={err} /> : null}
+          <div className="row gap">
+            <Btn type="submit" kind="primary" busy={busy} disabled={!code.trim()}>Verify and sign in</Btn>
+            <Btn type="button" onClick={() => { setMfaToken(null); setCode(''); setPassword(''); setErr(null); }}>Back</Btn>
+          </div>
+        </div> : <>
           <Field label="Username"><Input autoFocus={!username} value={username} onValue={setUsername} autoComplete="username" /></Field>
           <Field label="Password"><Input autoFocus={!!username} type="password" value={password} onValue={setPassword} autoComplete="current-password" /></Field>
           {err ? <ErrorBox error={err} /> : null}
@@ -201,7 +316,13 @@ function WindowButtons() {
 function Shell() {
   const ws = useWs();
   useEffect(() => { const t = setTimeout(preloadEditors, 1500); return () => clearTimeout(t); }, []);
-  const [dialog, setDialog] = useState<null | 'new' | 'settings' | 'about' | 'project' | 'palette' | 'shortcuts'>(null);
+  const [dialog, setDialog] = useState<null | 'new' | 'settings' | 'account' | 'about' | 'project' | 'palette' | 'shortcuts' | 'generate' | 'workspaces'>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const canAi = ws.can('ai.use');
+  const [assistant, setAssistantState] = useState(() => localStorage.getItem('ide.assistant') === '1');
+  const setAssistant = (v: boolean) => { setAssistantState(v); localStorage.setItem('ide.assistant', v ? '1' : ''); };
+  const showAssistant = assistant && canAi;
+  const [reopenTabs, setReopenTabsState] = useState(reopenTabsEnabled);
   const [newKind, setNewKind] = useState<string>('activity');
   const [menu, setMenu] = useState<string | null>(null);
   const [showOutput, setShowOutputState] = useState(() => localStorage.getItem('ide.output') === '1');
@@ -231,14 +352,22 @@ function Shell() {
   const compactRail = look.rail === 'icons' || (look.rail === 'auto' && !(active && active.kind === 'dashboard'));
   const noRail = look.rail === 'hidden';
   const newItem = (kind: string) => { setNewKind(kind); setDialog('new'); };
+  const reopen = () => { if (!ws.reopenClosed()) ws.toast('No closed tab to reopen'); };
+  const splitRight = () => { if (!ws.splitEditor()) ws.toast('Open a second tab to split the editor'); };
+  const generateApp = () => { if (ws.projectId) setDialog('generate'); else { ws.toast('Choose a business project first (toolbar › Project)'); openStudio(ws, 'project'); } };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       if (e.ctrlKey && e.shiftKey && key === 'p') { e.preventDefault(); openPalette('>'); return; }
       if (e.ctrlKey && !e.shiftKey && key === 'p') { e.preventDefault(); openPalette(''); return; }
+      if (e.ctrlKey && e.shiftKey && key === 'o') { e.preventDefault(); ws.popOut(); return; }
       if (e.key === 'F1') { e.preventDefault(); openPalette('>'); return; }
       if (e.ctrlKey && !e.shiftKey && key === 'n') { e.preventDefault(); setDialog('new'); }
+      if (e.ctrlKey && e.shiftKey && key === 'n') { e.preventDefault(); setNotifOpen(!notifOpen); }
+      if (e.ctrlKey && e.shiftKey && key === 't') { e.preventDefault(); reopen(); }
+      if (e.ctrlKey && !e.shiftKey && e.key === '\\') { e.preventDefault(); if (ws.split) ws.unsplit(); else splitRight(); }
+      if (e.ctrlKey && e.shiftKey && key === 'a' && canAi) { e.preventDefault(); setAssistant(!assistant); }
       if (e.ctrlKey && e.shiftKey && key === 's') { e.preventDefault(); e.stopImmediatePropagation(); saveAll(); }
       if (e.ctrlKey && e.shiftKey && key === 'b') { e.preventDefault(); if (canBuild) openAdmin(ws, 'build'); }
       if (e.ctrlKey && !e.shiftKey && key === 'b') { e.preventDefault(); toggleExplorer(!showExplorer); }
@@ -260,7 +389,12 @@ function Shell() {
       { label: 'Save', icon: 'save', key: 'Ctrl+S', run: () => cmd('save') },
       { label: 'Save All', icon: 'save', key: 'Ctrl+Shift+S', run: saveAll },
       { label: 'Close tab', icon: 'x', key: 'Ctrl+W', run: () => ws.close(ws.active) },
+      { label: 'Close other tabs', icon: 'x', run: () => ws.closeMany(ws.tabs.filter((t) => t.id !== ws.active).map((t) => t.id)) },
+      { label: 'Close all tabs', icon: 'x', run: () => ws.closeMany(ws.tabs.map((t) => t.id)) },
+      { label: 'Reopen closed tab', icon: 'restart', key: 'Ctrl+Shift+T', run: reopen },
+      { label: 'Workspaces…', icon: 'layers', run: () => setDialog('workspaces') },
       { label: 'Settings…', icon: 'gear', run: () => setDialog('settings') },
+      { label: 'My account: password, two-step sign-in…', icon: 'user', run: () => setDialog('account') },
       { label: 'Sign out', icon: 'logout', run: () => ws.logout() },
       { label: 'Exit', icon: 'power', run: () => bridge.window('close') }
     ],
@@ -277,10 +411,21 @@ function Shell() {
       { label: 'Build application APK…', icon: 'phone', run: () => openBuildEditions(ws, ['android']), perm: 'packages.deploy' },
       { label: 'Build Node app…', icon: 'code', run: () => openBuild(ws, 'node'), perm: 'packages.deploy' },
       { label: 'Build Android APK…', icon: 'phone', run: () => openBuild(ws, 'android'), perm: 'packages.deploy' },
-      { label: 'Package Manager', icon: 'package', run: () => openPackages(ws) }
+      { label: 'Package Manager', icon: 'package', run: () => openPackages(ws) },
+      { label: 'Run tests (Simulation)', icon: 'test', run: () => cmd('test', () => openStudio(ws, 'simulation')) },
+      { label: 'New report…', icon: 'report', run: () => newItem('report') },
+      { label: 'Scheduled reports', icon: 'clock', run: () => openAdmin(ws, 'reportSchedules'), perm: 'reports.manage' },
+      { label: 'Generate application with AI…', icon: 'wand', run: generateApp, perm: 'projects.manage' }
     ],
     View: [
       { label: 'Command palette…', icon: 'terminal', key: 'Ctrl+Shift+P', run: () => openPalette('>') },
+      { label: 'Notifications', icon: 'bell', key: 'Ctrl+Shift+N', run: () => setNotifOpen(true) },
+      { label: (showAssistant ? 'Hide' : 'Show') + ' AI assistant', icon: 'ai', key: 'Ctrl+Shift+A', run: () => setAssistant(!assistant), perm: 'ai.use' },
+      { label: (reopenTabs ? 'Turn off' : 'Turn on') + ' reopening tabs at start', icon: 'restart', run: () => { setReopenTabs(!reopenTabs); setReopenTabsState(!reopenTabs); ws.toast(reopenTabs ? 'Tabs will not be reopened at the next sign-in' : 'Open tabs will be reopened at the next sign-in'); } },
+      { label: 'Split editor right', icon: 'columns', key: 'Ctrl+\\', run: splitRight },
+      { label: 'Close split editor', icon: 'maximize', run: () => { if (ws.split) ws.unsplit(); else ws.toast('The editor is not split'); } },
+      { label: 'Move editor to the other side', icon: 'columns', run: () => { if (ws.split) ws.swapSplit(); else ws.toast('The editor is not split'); } },
+      { label: 'Move editor to a new window', icon: 'popout', key: 'Ctrl+Shift+O', run: () => ws.popOut() },
       { label: (showExplorer ? 'Hide' : 'Show') + ' Solution Explorer', icon: 'folder', key: 'Ctrl+B', run: () => toggleExplorer(!showExplorer) },
       { label: (showOutput ? 'Hide' : 'Show') + ' Output panel', icon: 'terminal', key: 'Ctrl+`', run: () => setShowOutput(!showOutput) },
       { label: (look.rail === 'labels' ? 'Compact' : 'Expand') + ' activity bar', icon: 'menu', run: () => setAppearance({ rail: look.rail === 'labels' ? 'icons' : 'labels' }) },
@@ -295,6 +440,7 @@ function Shell() {
       { label: 'Developer tools', icon: 'code', run: () => bridge.window('devtools') }
     ],
     Help: [
+      { label: 'Documentation', icon: 'help', key: 'F1', run: () => openAdmin(ws, 'docs') },
       { label: 'Keyboard shortcuts', icon: 'help', run: () => setDialog('shortcuts') },
       { label: 'Open Eagle Engine console', icon: 'server', run: () => bridge.openServerConsole() },
       { label: 'About Eagle IIMS IDE', icon: 'info', run: () => setDialog('about') }
@@ -304,7 +450,7 @@ function Shell() {
   if (!hubsIn('Administer').length) delete menus.Administer;
 
   return (
-    <div className="app" onClick={() => menu && setMenu(null)}>
+    <div className="app" onClick={() => { if (menu) setMenu(null); if (notifOpen) setNotifOpen(false); }}>
       <header className="titlebar">
         <EagleLogo size={34} />
         <div className="brand">Eagle IIMS <span className="sep" /> <b>IDE</b></div>
@@ -323,6 +469,8 @@ function Shell() {
           ))}
         </nav>
         <span className="grow drag" />
+        <NotificationCenter open={notifOpen} onToggle={setNotifOpen} />
+        {canAi ? <button className={'notif-bell' + (showAssistant ? ' on' : '')} title="AI assistant (Ctrl+Shift+A)" onClick={(e) => { e.stopPropagation(); setAssistant(!assistant); }}><Icon name="ai" size={16} /></button> : null}
         <button className="user-btn" title="Sign out" onClick={() => { if (window.confirm('Sign out of Eagle IIMS IDE?')) ws.logout(); }}><Icon name="user" size={16} />{ws.user.displayName || ws.user.username}</button>
         <WindowButtons />
       </header>
@@ -350,6 +498,7 @@ function Shell() {
         <Btn kind="ghost" icon="help" onClick={() => setDialog('about')}>Help</Btn>
       </div>
 
+      <div className="work-row">
       <div className={'workbench' + (showExplorer ? '' : ' no-explorer') + (showOutput ? '' : ' no-output') + (noRail ? ' no-rail' : compactRail ? ' compact-rail' : '')}>
         <nav className={'studio-nav' + (compactRail ? ' compact' : '')} hidden={noRail}>
           <div className="nav-section">Develop</div>
@@ -375,17 +524,20 @@ function Shell() {
         <main className="editor-area">
           <div className="editor-tabs">
             {ws.tabs.map((t) => (
-              <div key={t.id} className={'etab' + (t.id === ws.active ? ' on' : '')} onClick={() => ws.activate(t.id)} onAuxClick={(e) => { if (e.button === 1 && t.id !== 'dashboard:home') ws.close(t.id); }} title={t.title}>
+              <div key={t.id} className={'etab' + (t.id === ws.active ? ' on' : '') + (ws.split && t.id === ws.split ? ' side-right' : ws.split && t.id === ws.primary ? ' side-left' : '')} onClick={() => ws.activate(t.id)} onAuxClick={(e) => { if (e.button === 1 && t.id !== 'dashboard:home') ws.close(t.id); }} title={t.title}>
                 <Icon name={t.icon} size={14} /><span>{t.title}</span>{t.dirty ? <i className="dirty" /> : null}
                 {t.id !== 'dashboard:home' ? <button className="x" onClick={(e) => { e.stopPropagation(); ws.close(t.id); }}><Icon name="x" size={12} /></button> : null}
               </div>
             ))}
+            <span className="grow" />
+            <button className="split-btn popout-btn" title="Move editor to a new window (Ctrl+Shift+O)" disabled={ws.active === 'dashboard:home'} onClick={() => ws.popOut()}><Icon name="popout" size={15} /></button>
+            <button className={'split-btn' + (ws.split ? ' on' : '')} title={ws.split ? 'Close split editor (Ctrl+\\)' : 'Split editor right (Ctrl+\\)'} onClick={() => (ws.split ? ws.unsplit() : splitRight())}><Icon name="columns" size={15} /></button>
           </div>
-          <div className="editor-host">
-            {ws.tabs.map((t) => <div key={t.id} className="editor-pane" style={{ display: t.id === ws.active ? 'flex' : 'none' }}><TabScope id={t.id}><Editor tab={t} active={t.id === ws.active} /></TabScope></div>)}
-          </div>
+          <EditorHost />
         </main>
         {showOutput ? <OutputPanel onClose={() => setShowOutput(false)} /> : null}
+      </div>
+      {showAssistant ? <AssistantPanel onClose={() => setAssistant(false)} /> : null}
       </div>
 
       <StatusBar active={active} />
@@ -393,8 +545,11 @@ function Shell() {
       {dialog === 'new' ? <NewDialog initialKind={newKind} onClose={() => setDialog(null)} /> : null}
       {dialog === 'project' ? <NewProjectDialog onClose={() => setDialog(null)} /> : null}
       {dialog === 'settings' ? <SettingsDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === 'account' ? <AccountDialog onClose={() => setDialog(null)} /> : null}
       {dialog === 'about' ? <Modal title="About Eagle IIMS IDE" icon="info" onClose={() => setDialog(null)}><div className="about"><EagleLogo size={110} variant="tile" /><div><h2>Eagle IIMS IDE</h2><p>No-code integrated development environment for ERP, MES and CPS applications: design a project package by package, administer its users, roles and organisation, and build it as a Windows exe or a web application. Designs are stored in BizDB through Eagle Engine and run by its Execution Control Unit.</p><p className="dim">Electron 22 · React 18 · Node.js 12 runtime · MySQL 5.6 BizDB · Python 3.7 models</p></div></div></Modal> : null}
       {dialog === 'shortcuts' ? <ShortcutsDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === 'workspaces' ? <WorkspacesDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === 'generate' && ws.projectId ? <GenerateAppDialog projectId={ws.projectId} onClose={() => setDialog(null)} onDone={() => ws.refresh()} /> : null}
       {dialog === 'palette' ? <CommandPalette mode={paletteMode} menus={menus} onClose={() => setDialog(null)} /> : null}
     </div>
   );
@@ -470,9 +625,72 @@ function CommandPalette({ mode, menus, onClose }: { mode: '>' | ''; menus: Recor
 const SHORTCUTS: [string, string][] = [
   ['Ctrl+P', 'Go to anything: projects, designs, studios, administration pages'], ['Ctrl+Shift+P · F1', 'Command palette'],
   ['Ctrl+N', 'New item'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save all'], ['Ctrl+W', 'Close tab'], ['Ctrl+Tab · Ctrl+Shift+Tab', 'Next / previous tab'],
-  ['Ctrl+B', 'Show or hide the Solution Explorer'], ['Ctrl+`', 'Show or hide the Output panel'], ['F11', 'Full screen'],
+  ['Ctrl+\\', 'Split the editor / close the split'], ['Ctrl+Shift+O', 'Move the editor to a new window (closing that window brings it back)'], ['Ctrl+B', 'Show or hide the Solution Explorer'], ['Ctrl+`', 'Show or hide the Output panel'], ['F11', 'Full screen'],
+  ['Ctrl+Shift+T', 'Reopen the tab closed last'], ['Ctrl+Shift+N', 'Notifications: messages and open tasks'], ['Ctrl+Shift+A', 'Show or hide the AI assistant'],
   ['F5', 'Run'], ['Shift+F5', 'Debug'], ['Ctrl+Shift+B', 'Build & publish (Windows exe, web)'], ['Ctrl+Z · Ctrl+Y', 'Undo · Redo']
 ];
+// The open editors: one, or two side by side (split), with a bar between them to change their widths.
+// Every tab keeps its editor mounted, so moving a tab between the sides loses nothing.
+function EditorHost() {
+  const ws = useWs();
+  const host = useRef<HTMLDivElement>(null);
+  const drag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const el = host.current; if (!el) return;
+    const r = el.getBoundingClientRect();
+    const move = (m: MouseEvent) => ws.setSplitRatio((m.clientX - r.left) / Math.max(1, r.width));
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.classList.remove('col-resizing'); };
+    document.body.classList.add('col-resizing');
+    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+  };
+  const pct = Math.round(ws.splitRatio * 1000) / 10;
+  return (
+    <div ref={host} className={'editor-host' + (ws.split ? ' split' : '')}>
+      {ws.tabs.map((t) => {
+        const side = ws.split ? (t.id === ws.split ? 'right' : t.id === ws.primary ? 'left' : '') : t.id === ws.active ? 'left' : '';
+        const style: React.CSSProperties = { display: side ? 'flex' : 'none' };
+        if (ws.split && side === 'left') style.right = (100 - pct) + '%';
+        if (ws.split && side === 'right') style.left = pct + '%';
+        return (
+          <div key={t.id} className={'editor-pane' + (ws.split && side ? ' group-' + side + (t.id === ws.active ? ' focused' : '') : '')} style={style} data-tab={t.id}
+            onMouseDownCapture={() => { if (ws.split && side && t.id !== ws.active) ws.activate(t.id); }}>
+            {ws.split && side ? <div className="group-title"><Icon name={t.icon} size={13} /><span>{t.title}</span>{t.dirty ? <i className="dirty" /> : null}<span className="grow" />
+              {side === 'right' ? <button className="x" title="Close split editor" onClick={(e) => { e.stopPropagation(); ws.unsplit(); }}><Icon name="x" size={12} /></button> : null}</div> : null}
+            <TabScope id={t.id}><Editor tab={t} active={t.id === ws.active} /></TabScope>
+          </div>
+        );
+      })}
+      {ws.split ? <div className="split-bar" style={{ left: 'calc(' + pct + '% - 3px)' }} onMouseDown={drag} title="Drag to change the widths" /> : null}
+    </div>
+  );
+}
+
+// Named workspaces: the open tabs (and the split) saved under a name; opening one replaces the open tabs.
+function WorkspacesDialog({ onClose }: { onClose(): void }) {
+  const ws = useWs();
+  const [name, setName] = useState(ws.workspace || '');
+  const saved = (n: string) => { try { const v = JSON.parse(localStorage.getItem('ide.workspaces:' + ws.user.username) || '{}')[n]; return v && Array.isArray(v.tabs) ? v.tabs.length : 0; } catch (e) { return 0; } };
+  return (
+    <Modal title="Workspaces" icon="layers" onClose={onClose}>
+      <p className="dim small">A workspace keeps a set of open tabs and the split editor. Switching to another workspace keeps the tabs of the one you leave.</p>
+      <div className="row gap ws-save">
+        <Field label="Name"><Input value={name} onValue={setName} placeholder="e.g. Orders work" /></Field>
+        <Btn icon="save" kind="primary" disabled={!name.trim()} onClick={() => { ws.saveWorkspace(name); ws.toast('Workspace ' + name.trim() + ' saved'); }}>Save the open tabs</Btn>
+      </div>
+      <table className="grid ws-list"><tbody>
+        {ws.workspaces.map((n) => (
+          <tr key={n} className={n === ws.workspace ? 'current' : ''} data-workspace={n}>
+            <td><Icon name="layers" size={14} /> <b>{n}</b>{n === ws.workspace ? <span className="dim small"> (open)</span> : null}</td>
+            <td className="dim small">{saved(n)} tabs</td>
+            <td className="right"><Btn small icon="folder" disabled={n === ws.workspace} onClick={() => { if (ws.openWorkspace(n)) onClose(); }}>Open</Btn> <Btn small icon="trash" kind="danger" onClick={() => ws.deleteWorkspace(n)}>Delete</Btn></td>
+          </tr>
+        ))}
+        {!ws.workspaces.length ? <tr><td className="dim">No workspaces yet.</td></tr> : null}
+      </tbody></table>
+    </Modal>
+  );
+}
+
 function ShortcutsDialog({ onClose }: { onClose(): void }) {
   return (
     <Modal title="Keyboard shortcuts" icon="help" onClose={onClose}>
@@ -651,7 +869,7 @@ export function NewDialog({ initialKind, onClose, onCreated }: { initialKind?: s
   const { data: handlers } = useLoad(() => get<{ items: { name: string; description: string }[] }>('/handlers').catch(() => ({ items: [] })), []);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const prefix: Record<string, string> = { activity: 'BA_', script: 'BS_', workflow: 'WF_', form: 'FRM_', page: 'PG_', dashboard: 'DSH_', report: 'RPT_', datamodel: 'DM_', api: 'API_', map: 'MAP_', spreadsheet: 'SH_', ioconfig: 'IO_', cpsconfig: 'CPS_', testsuite: 'TS_', app: 'APP_' };
+  const prefix: Record<string, string> = { activity: 'BA_', script: 'BS_', workflow: 'WF_', form: 'FRM_', page: 'PG_', dashboard: 'DSH_', report: 'RPT_', datamodel: 'DM_', api: 'API_', map: 'MAP_', spreadsheet: 'SH_', ioconfig: 'IO_', cpsconfig: 'CPS_', testsuite: 'TS_', app: 'APP_', decision: 'DT_', plugin: 'PLG_' };
   useEffect(() => { if (!code || /^[A-Z]+_$/.test(code)) setCode(prefix[kind] || ''); /* eslint-disable-next-line */ }, [kind]);
   const create = async () => {
     setBusy(true); setErr(null);
@@ -828,6 +1046,7 @@ function StatusBar({ active }: { active?: Tab }) {
     <footer className="statusbar">
       {building ? <span className="building" title={build!.text}><Icon name="rocket" size={14} />Build {build!.code}: {build!.text}</span> : <span className="ok"><Icon name="check" size={14} />Ready</span>}
       <span>Project: {proj ? proj.code : '(none)'}</span>
+      {ws.workspace ? <span className="ws-name" title="Workspace"><Icon name="layers" size={13} />{ws.workspace}</span> : null}
       {active && active.kind !== 'dashboard' ? <span>{active.title}</span> : null}
       {Object.keys(ws.status).filter((k) => ws.status[k]).map((k) => <span key={k}>{k}: {ws.status[k]}</span>)}
       <span className="grow" />

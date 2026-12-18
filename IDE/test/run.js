@@ -399,6 +399,13 @@ async function startEngine() {
   startedMysql = !st.reused;
   const conn = await mysqlInstance.rootConnect(secrets.dbRootPassword);
   await conn.query('DROP DATABASE IF EXISTS bizdb_ide');
+  // A legacy database of the site with a read-only user, for the External databases panel of the Database studio.
+  await conn.query('DROP DATABASE IF EXISTS ext_ui_legacy');
+  await conn.query('CREATE DATABASE ext_ui_legacy CHARACTER SET utf8mb4');
+  await conn.query('CREATE TABLE ext_ui_legacy.parts (id INT PRIMARY KEY, part VARCHAR(40), qty INT)');
+  await conn.query("INSERT INTO ext_ui_legacy.parts VALUES (1,'Bearing 6204',40),(2,'Gear M2',12),(3,'Shaft 20mm',7)");
+  await conn.query('CREATE TABLE ext_ui_legacy.payroll (id INT PRIMARY KEY, salary INT)');
+  for (const h of ['127.0.0.1', 'localhost']) await conn.query("GRANT SELECT ON ext_ui_legacy.* TO 'ext_ui_reader'@'" + h + "' IDENTIFIED BY 'Ui#2026ext'");
   await conn.end();
   await mysqlInstance.ensureAppDatabase(secrets);
   fs.mkdirSync(path.join(SERVER_ROOT, 'logs'), { recursive: true });
@@ -483,6 +490,24 @@ async function endToEnd(u) {
     assert.ok(r && r.user.username === 'admin' && other.token, JSON.stringify(r));
     assert.strictEqual((await other.request('GET', '/api/users')).status, 200);
     await other.logout();
+  });
+
+  await test('client: two-step sign-in in the IDE: the password gives a challenge, the code from the app the session', async () => {
+    const mfa = require(path.join(SERVER_ROOT, 'src', 'security', 'mfa'));
+    ok(await api('POST', '/users', { username: 'ide_mfa', displayName: 'IDE two-step', password: 'IdeMfa#2026x', roleIds: [], mustChangePassword: false }), 201);
+    const c = new (require(path.join(ROOT, '..', 'shared', 'node', 'eagle-client')).EagleClient)({ client: 'ide', host: '127.0.0.1', apiPort: API });
+    await c.login('ide_mfa', 'IdeMfa#2026x');
+    const su = await c.request('POST', '/api/auth/mfa/setup', { password: 'IdeMfa#2026x' });
+    assert.strictEqual(su.status, 200, JSON.stringify(su.body));
+    assert.strictEqual((await c.request('POST', '/api/auth/mfa/enable', { code: mfa.totp(su.body.secret) })).status, 200);
+    await c.logout();
+    const first = await c.login('ide_mfa', 'IdeMfa#2026x');
+    assert.ok(first.mfaRequired && first.mfaToken && !c.token, JSON.stringify(first));
+    await assert.rejects(c.loginMfa(first.mfaToken, '12345x'), /code is not right/);
+    const r = await c.loginMfa(first.mfaToken, mfa.totp(su.body.secret, Date.now() + 30000));
+    assert.ok(r.user.username === 'ide_mfa' && c.token, 'IDE session after the code');
+    assert.strictEqual((await c.request('GET', '/api/auth/me')).body.user.mfaEnabled, true);
+    await c.logout();
   });
 
   await test('project studio: create a project; business script with version history', async () => {
@@ -721,6 +746,8 @@ async function endToEnd(u) {
     await test('UI test items are prepared in project UiTests', async () => {
       const p = ok(await api('POST', '/projects', { code: 'UiTests', name: 'UI tests', domain: 'common' }), 201);
       ids.ui = p;
+      // A user whose row access the Users page limits (Administer › Users & Personnel › Row Access).
+      ok(await api('POST', '/users', { username: 'ui_clerk', displayName: 'UI Clerk', password: 'UiClerk#2026x', roleIds: [], mustChangePassword: false }), 201);
       ok(await api('POST', '/scripts', { code: 'BS_UiSum', name: 'Sum', projectId: p.id, source: 'let total = 0;\nfor (const x of input.items) {\n  total += x;\n}\neagle.log(\'sum \' + total);\nreturn { total };\n' }), 201);
       ok(await api('POST', '/scripts', { code: 'BS_UiHello', name: 'Hello', projectId: p.id, source: "return { greeting: 'Hello ' + input.name };\n" }), 201);
       ok(await api('POST', '/activities', { code: 'BA_UiHello', name: 'Hello', type: 'scripting', script: 'BS_UiHello', projectId: p.id, inputArgs: [{ name: 'name', type: 'string', required: true }], outputArgs: [{ name: 'greeting', type: 'string' }] }), 201);
@@ -735,6 +762,11 @@ async function endToEnd(u) {
         { name: 'ui_wh', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'name', type: 'varchar', length: 40 }] },
         { name: 'ui_stock', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'wh_id', type: 'int' }, { name: 'qty', type: 'int' }] }],
         relations: [{ id: 'r1', from: { table: 'ui_stock', column: 'wh_id' }, to: { table: 'ui_wh', column: 'id' } }] } }), 201);
+      // An order and its lines without the relation yet: the Behaviour tab makes the lines, adds the relation and a total.
+      ok(await api('POST', '/resources', { kind: 'datamodel', code: 'DM_UiDocs', name: 'UI documents', projectId: p.id, content: { tables: [
+        { name: 'ui_doc', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'no', type: 'varchar', length: 20 }, { name: 'total', type: 'decimal', precision: 12, scale: 2 }] },
+        { name: 'ui_doc_line', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'ui_doc_id', type: 'int' }, { name: 'amount', type: 'decimal', precision: 12, scale: 2 }] }],
+        relations: [] } }), 201);
       // Measurements a prediction model learns from in the Models studio: pressure = 2*temp + 0.5*speed + 10.
       const press = ok(await api('POST', '/resources', { kind: 'datamodel', code: 'DM_UiPress', name: 'UI press', projectId: p.id, content: { tables: [
         { name: 'ui_press', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'temp', type: 'decimal', precision: 8, scale: 2 },
@@ -744,7 +776,36 @@ async function endToEnd(u) {
         const temp = 10 + (i * 7) % 40; const speed = 20 + (i * 13) % 120;
         ok(await api('POST', '/data/tables/ui_press/rows', { values: { temp, speed, pressure: 2 * temp + 0.5 * speed + 10 } }), 201);
       }
+      // A page with tabs, a control shown only on one tab, a search over a table, an upload and a signature pad.
+      ok(await api('POST', '/resources', { kind: 'page', code: 'PG_UiBehave', name: 'Behaviour page', projectId: p.id, content: { title: 'Behaviour', width: 900, height: 600, controls: [
+        { id: 't1', type: 'tabs', x: 20, y: 20, w: 400, h: 40, bind: 'tab', options: 'General, Details' },
+        { id: 'l1', type: 'label', x: 20, y: 80, w: 300, h: 28, text: 'Only on Details', visibleIf: "tab == 'Details'" },
+        { id: 's1', type: 'search', x: 20, y: 120, w: 280, h: 58, label: 'Find', bind: 'find', change: { assign: { searched: "concat('q=', value)" } } },
+        { id: 'g1', type: 'table', x: 20, y: 190, w: 600, h: 240, source: 'table', table: 'ui_press', columns: 'temp, speed', searchVar: 'find', searchFields: 'temp', pageSize: 50 },
+        { id: 'u1', type: 'upload', x: 640, y: 20, w: 240, h: 90, label: 'Photo', bind: 'photo', accept: 'image/*' },
+        { id: 'p1', type: 'signature', x: 640, y: 130, w: 240, h: 200, label: 'Sign', bind: 'sign' }] } }), 201);
+      // A reusable component placed twice on a page, the second time with the variable prefix ship.
+      ok(await api('POST', '/resources', { kind: 'component', code: 'C_UiAddr', name: 'Address block', projectId: p.id, content: { title: 'Address', width: 300, height: 140, controls: [
+        { id: 'st', type: 'text', x: 10, y: 10, w: 280, h: 58, label: 'Street', bind: 'street' },
+        { id: 'ci', type: 'text', x: 10, y: 74, w: 280, h: 58, label: 'City', bind: 'city' }] } }), 201);
+      ok(await api('POST', '/resources', { kind: 'page', code: 'PG_UiComp', name: 'Component page', projectId: p.id, content: { title: 'Components', width: 700, height: 220, controls: [
+        { id: 'a1', type: 'component', component: 'C_UiAddr', x: 20, y: 20, w: 300, h: 140 },
+        { id: 'a2', type: 'component', component: 'C_UiAddr', bind: 'ship', x: 360, y: 20, w: 300, h: 140 }] } }), 201);
+      // A report the Report Schedules page runs on a schedule (Excel file in Documents).
+      ok(await api('POST', '/resources', { kind: 'report', code: 'RPT_UiPress', name: 'UI press report', projectId: p.id, content: { title: 'UI press report',
+        source: { table: 'ui_press', fields: ['temp', 'speed', 'pressure'], filters: [], groupBy: [], aggregates: [], orderBy: 'temp', desc: false, limit: 1000 },
+        columns: [], totals: ['pressure'], pivot: { rows: 'temp', cols: '', value: 'pressure', fn: 'avg', totals: true } } }), 201);
       ok(await api('POST', '/projects/' + p.id + '/deploy'));
+      // A module in the module store folder (config paths.packages): the window installs it from the Module Store.
+      const store = path.join(SERVER_ROOT, 'data', 'ide-test', 'packages');
+      fs.mkdirSync(store, { recursive: true });
+      fs.readdirSync(store).forEach((f) => fs.unlinkSync(path.join(store, f)));
+      const manifest = { name: 'StoreDemo', version: '1.0.0', description: 'Module store demo', category: 'Demo', summary: 'A demo module from the module store', author: 'Eagle tests',
+        project: { code: 'STORE_DEMO', name: 'Store demo', domain: 'common' }, requires: { eagleEngine: '*' }, dependencies: {} };
+      const contents = { resources: [{ kind: 'datamodel', code: 'DM_StoreDemo', name: 'Store demo data', domain: 'common', content: { tables: [{ name: 'store_demo', columns: [{ name: 'id', type: 'int', primary: true, autoIncrement: true }, { name: 'label', type: 'varchar', length: 40 }] }] } }],
+        setup: { applyDataModels: true } };
+      const { checksum } = require(path.join(SERVER_ROOT, 'src', 'packages', 'manager'));
+      fs.writeFileSync(path.join(store, 'StoreDemo-1.0.0.epkg'), JSON.stringify({ format: 'eagle-package', formatVersion: 2, manifest, contents, checksum: checksum(manifest, contents) }));
     });
 
     const runWindow = async (exe, withScenarios, extraEnv) => {
@@ -767,6 +828,37 @@ async function endToEnd(u) {
 
     await test('IDE window: opens every studio, administration page and item, then types, clicks, drags and debugs in them', async () => {
       await runWindow(null, true);
+    });
+
+    // The IDE shell: a message and an approval task wait for the administrator; the AI assistant is answered by a fake
+    // local model (OpenAI-compatible, like llama.cpp's server) that reports what it was sent.
+    await test('IDE shell: notification centre, AI assistant on the open design, new palette commands, tabs reopened', async () => {
+      const http = require('http');
+      const fake = http.createServer((req, res) => {
+        let body = ''; req.on('data', (d) => (body += d)); req.on('end', () => {
+          const b = JSON.parse(body || '{}'); const msgs = b.messages || [];
+          const sys = (msgs[0] && msgs[0].role === 'system' ? msgs[0].content : '') || '';
+          const last = msgs[msgs.length - 1] || {};
+          const tab = (sys.match(/tab "([^"]+)"/) || [])[1] || '?';
+          const design = /The design open in that tab \(JSON\)/.test(sys) ? ((sys.match(/"code":"([^"]+)"/) || [])[1] || 'yes') : 'none';
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ model: 'local-test', choices: [{ index: 0, message: { role: 'assistant', content: 'pong: ' + last.content + ' | tab: ' + tab + ' | design: ' + design + ' | history: ' + msgs.filter((m) => m.role !== 'system').length + ' | kb: ' + (msgs.some((m) => m.role === 'system' && /local knowledge base/.test(m.content)) ? 'yes' : 'no') } }] }));
+        });
+      });
+      await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+      try {
+        ok(await api('PUT', '/settings', { ai: { enabled: true, endpoint: 'http://127.0.0.1:' + fake.address().port, model: 'local-test', timeoutMs: 10000, maxTokens: 200, temperature: 0.2 } }));
+        ok(await api('POST', '/messages/read-all'));
+        ok(await api('POST', '/messages', { to: 'admin', title: 'UiShell note', body: 'the body of the note' }), 201);
+        ok(await api('POST', '/tasks', { kind: 'approval', title: 'UiShell approval', assignee: 'user:admin' }), 201);
+        await runWindow(null, 'shell-scenario.js');
+        const done = ok(await api('GET', '/tasks?status=completed&limit=50')).items.find((t) => t.title === 'UiShell approval');
+        assert.ok(done && done.decision === 'approved', 'approved from the notification centre: ' + JSON.stringify(done));
+        assert.strictEqual(ok(await api('GET', '/messages/counts')).unread, 0, 'all read');
+      } finally {
+        await api('PUT', '/settings', { ai: { enabled: false, endpoint: '', model: '', timeoutMs: 60000, maxTokens: 800, temperature: 0.2 } });
+        fake.close();
+      }
     });
 
     // LOOK_SHOTS=<folder>: also screenshots of a few pages in every theme and layout (visual review).
@@ -816,6 +908,35 @@ async function endToEnd(u) {
       const tot = ok(await api('GET', '/data/tables/' + view.name + '/rows')).items;
       const sumCol = view.columns.find((c) => c.fn === 'sum').name;
       assert.strictEqual(Number(tot[0][sumCol]), 7, JSON.stringify(tot));
+      // Lines and a total made in the Behaviour tab: applied, saving a document with its lines keeps the total.
+      const dd = ok(await api('GET', '/resources?kind=datamodel')).items.find((x) => x.code === 'DM_UiDocs');
+      const ddc = ok(await api('GET', '/resources/' + dd.id)).content;
+      assert.deepStrictEqual(ddc.tables.find((x) => x.name === 'ui_doc_line').childOf, { table: 'ui_doc', column: 'ui_doc_id', label: 'Lines' }, JSON.stringify(ddc));
+      assert.deepStrictEqual(ddc.tables.find((x) => x.name === 'ui_doc').columns.find((c) => c.name === 'total').rollup, { table: 'ui_doc_line', fn: 'sum', column: 'amount' }, JSON.stringify(ddc));
+      assert.strictEqual(ddc.tables.find((x) => x.name === 'ui_doc').print.note, 'Thank you for order {no}', JSON.stringify(ddc));
+      assert.ok(ddc.relations.some((r) => r.from.table === 'ui_doc_line' && r.from.column === 'ui_doc_id' && r.to.table === 'ui_doc' && r.to.column === 'id'), JSON.stringify(ddc.relations));
+      ok(await api('POST', '/resources/' + dd.id + '/apply'));
+      assert.deepStrictEqual(ddc.tables.find((x) => x.name === 'ui_doc').columns.find((c) => c.name === 'no').sequence, { prefix: 'UI-', pad: 5 }, JSON.stringify(ddc));
+      const docSaved = ok(await api('POST', '/data/tables/ui_doc/document', { values: {}, lines: { ui_doc_line: { insert: [{ amount: 2.5 }, { amount: 4 }] } } }), 201);
+      const docRow = ok(await api('GET', '/data/tables/ui_doc/rows')).items.find((x) => x.no === 'UI-00001');
+      assert.strictEqual(Number(docRow.total), 6.5, JSON.stringify([docSaved, docRow]));
+      // The decision table made in the window: rule 1 edited, saved as version 2, evaluated by Eagle Engine.
+      const dtRow = ok(await api('GET', '/resources?kind=decision')).items.find((x) => x.code === 'DT_UiDisc');
+      const dt = ok(await api('GET', '/resources/' + dtRow.id));
+      assert.strictEqual(dt.version, 2); assert.strictEqual(dt.content.rules[0].inputEntries[0], '>= 500', JSON.stringify(dt.content));
+      assert.deepStrictEqual(ok(await api('POST', '/decisions/DT_UiDisc/evaluate', { context: { amount: 600 } })).result, { result: 'high' });
+      // The plugin made in the window serves its handler; the activity made from it runs it.
+      assert.ok(ok(await api('GET', '/handlers')).items.some((h) => h.name === 'uihello.hello' && h.plugin === 'PLG_UiHello'));
+      const helloAct = ok(await api('GET', '/activities')).items.find((a) => a.code === 'BA_uihello_hello');
+      assert.ok(helloAct && helloAct.handler === 'uihello.hello', JSON.stringify(helloAct));
+      // The external database connected in the window, limited to its parts table.
+      const src = ok(await api('GET', '/datasources')).items.find((x) => x.code === 'uilegacy');
+      assert.ok(src && src.tables.join() === 'parts' && src.hasPassword, JSON.stringify(src));
+      assert.strictEqual(ok(await api('POST', '/data/query', { table: 'ext:uilegacy.parts', aggregates: [{ fn: 'sum', column: 'qty', as: 'q' }] })).items[0].q * 1, 59);
+      // The row access given in the window.
+      const clerk = ok(await api('GET', '/users')).items.find((u) => u.username === 'ui_clerk');
+      const ra = ok(await api('GET', '/users/' + clerk.id + '/row-access')).items;
+      assert.ok(ra.length === 1 && ra[0].column === 'customer_id' && ok(await api('GET', '/data/tables/customer/rows')).items.some((c) => String(c.id) === ra[0].value), JSON.stringify(ra));
       // The 3D scene made in the window: a floor and a box bound to a count of customer, with a threshold.
       const scRow = ok(await api('GET', '/resources?kind=scene')).items.find((x) => x.code === 'SC_UiPlant');
       const scene = ok(await api('GET', '/resources/' + scRow.id));
@@ -849,6 +970,12 @@ async function endToEnd(u) {
       const builtFull = ok(await api('GET', '/packages/' + built.id + '/export'));
       assert.deepStrictEqual(builtFull.contents.setup.permissions, [{ code: 'uitests.view', description: 'See the UI tests' }], JSON.stringify(builtFull.contents.setup));
       assert.deepStrictEqual(builtFull.contents.setup.roles, [{ code: 'ui_viewer', name: 'UI viewer', permissions: ['uitests.view', 'executions.view'] }]);
+      // The module installed from the Module Store in the window, with its data model applied.
+      const demo = ok(await api('GET', '/packages?status=installed')).items.find((x) => x.name === 'StoreDemo');
+      assert.ok(demo && demo.version === '1.0.0', 'StoreDemo installed from the module store');
+      const erpMods = ok(await api('GET', '/packages?status=installed')).items.filter((x) => /^ERP_/.test(x.name)).map((x) => x.name).sort();
+      assert.deepStrictEqual(erpMods, ['ERP_Accounts', 'ERP_Base', 'ERP_Selling', 'ERP_Stock'], 'standard ERP modules installed from the window');
+      assert.ok(ok(await api('GET', '/data/tables/store_demo')).columns.some((c) => c.name === 'label'), 'its data model applied');
     });
 
     // License role and number of users (QR code license of Eagle Engine, re-read by the server within 5 s).

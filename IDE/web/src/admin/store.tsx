@@ -6,7 +6,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { get, onTopic, Enterprise, Settings, User } from './api';
 import { useWs } from '../store';
 
-export type PageId = 'dashboard' | 'enterprise' | 'organization' | 'users' | 'roles' | 'business' | 'packages' | 'erp' | 'mes' | 'devices' | 'apps' | 'monitoring' | 'backup' | 'updates' | 'audit' | 'system' | 'license' | 'build' | 'iso';
+export type PageId = 'dashboard' | 'enterprise' | 'organization' | 'users' | 'groups' | 'roles' | 'business' | 'packages' | 'erp' | 'mes' | 'devices' | 'apps' | 'monitoring' | 'backup' | 'updates' | 'audit' | 'system' | 'license' | 'build' | 'iso' | 'documents' | 'reportSchedules' | 'accessPolicies' | 'traceability' | 'docs' | 'performance' | 'aiModels';
 
 export interface Toast { id: number; text: string; kind: 'success' | 'error' | 'info' }
 

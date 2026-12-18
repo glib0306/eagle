@@ -39,7 +39,13 @@ const DEFAULTS = {
   network: {
     bindAddress: '0.0.0.0',
     allowedNetworks: ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
-    corsOrigins: ['http://localhost', 'http://127.0.0.1']
+    corsOrigins: ['http://localhost', 'http://127.0.0.1'],
+    // Encrypted connections (core/tls.js): an HTTPS listener on port; certFile / keyFile (PEM) or, empty, a certificate
+    // Eagle Engine makes for this computer; requireForRemote refuses plain HTTP from other computers.
+    tls: { enabled: false, port: 46443, certFile: '', keyFile: '', requireForRemote: false },
+    // Local network discovery (core/discovery.js): clients on the allowed networks find Eagle Engine by UDP. Off until
+    // the administrator turns it on.
+    discovery: { enabled: false, port: 46109 }
   },
   database: {
     managed: true,
@@ -72,12 +78,29 @@ const DEFAULTS = {
     passwordMaxAgeDays: 0, // 0: passwords do not expire
     passwordHistory: 5, // recent passwords that cannot be chosen again (0: off)
     ideLocalSignIn: true, // the IDE on this computer signs in without a password (security/local-signin.js)
-    ideLocalUser: '' // its account; empty: the first active system administrator
+    ideLocalUser: '', // its account; empty: the first active system administrator
+    // Devices that keep applications offline: when on, a new device waits until an administrator approves it.
+    deviceApproval: false,
+    // Encryption at rest of document content (business data: columns marked encrypted in the data model).
+    encryptDocuments: false,
+    // Sign-in through a local directory (security/directory.js): LDAP / Active Directory on this computer or the
+    // allowed networks. The service account's password is kept in the secrets file (directoryPassword).
+    directory: { enabled: false, url: '', baseDn: '', bindDn: '', userAttribute: 'uid', nameAttribute: 'cn', emailAttribute: 'mail', groupAttribute: 'memberOf',
+      autoCreate: false, verifyTls: true, timeoutMs: 5000, groupRoles: [] },
+    // API rate limits (core/ratelimit.js): requests a minute per client address, per signed-in user and for sign-in per
+    // address; burst: requests allowed at once. This computer (loopback) is not limited while exemptLocal is on.
+    rateLimit: { enabled: true, perIpPerMinute: 1200, perUserPerMinute: 600, authPerMinute: 20, burst: 200, exemptLocal: true }
   },
   logging: { retentionDays: 30 },
   // Prediction models: the Python 3.7 interpreter (empty: found automatically) and time limits.
   models: { python: '', predictTimeoutMs: 30000, trainTimeoutMin: 30 },
-  backup: { enabled: true, schedule: '0 2 * * *', keep: 14 }
+  // Local AI gateway (ai/gateway.js): an OpenAI-compatible model server on this computer or the local network.
+  // logText: the inference log keeps the questions and answers too (off: only who, which model, time and sizes);
+  // logRetentionDays: how long the inference log is kept (SRS 10.4).
+  ai: { enabled: false, endpoint: '', model: '', timeoutMs: 60000, maxTokens: 800, temperature: 0.2, logText: false, logRetentionDays: 90 },
+  backup: { enabled: true, schedule: '0 2 * * *', keep: 14, incrementalSchedule: '', encrypt: false },
+  // Packages (packages/signing.js): requireTrusted refuses unsigned packages and those of publishers not trusted here.
+  packages: { requireTrusted: false }
 };
 
 const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
@@ -105,6 +128,7 @@ function validate(c) {
   const intRange = (v, min, max, name) => { if (!Number.isInteger(v) || v < min || v > max) errors.push(name + ' must be an integer ' + min + '-' + max); };
   const str = (v, name, max) => { if (typeof v !== 'string' || !v.trim() || v.length > (max || 255)) errors.push(name + ' is required'); };
   const bool = (v, name) => { if (typeof v !== 'boolean') errors.push(name + ' must be true or false'); };
+  const optStr = (v, name, max) => { if (typeof v !== 'string' || v.length > (max || 255)) errors.push(name + ' must be text of at most ' + (max || 255) + ' characters'); };
 
   str(g.serverName, 'Server name', 64);
   str(g.serverId, 'Server ID', 32);
@@ -124,6 +148,16 @@ function validate(c) {
   if (!Array.isArray(n.allowedNetworks) || !n.allowedNetworks.length) errors.push('At least one allowed network is required');
   else n.allowedNetworks.forEach((cidr) => { if (!require('./netutil').parseCidr(cidr)) errors.push('Invalid network: ' + cidr); });
   if (!Array.isArray(n.corsOrigins)) errors.push('CORS origins must be a list');
+  const tl = n.tls || {};
+  bool(tl.enabled, 'Encrypted connections');
+  intRange(tl.port, 1, 65535, 'HTTPS port');
+  if ([c.general.consolePort, c.general.apiPort, c.general.wsPort].indexOf(tl.port) >= 0) errors.push('The HTTPS port must differ from the other ports');
+  optStr(tl.certFile, 'Certificate file', 260); optStr(tl.keyFile, 'Key file', 260);
+  if (!!tl.certFile !== !!tl.keyFile) errors.push('Give both the certificate file and the key file, or neither (a certificate is then made)');
+  bool(tl.requireForRemote, 'Encrypted connections only from other computers');
+  const dc = n.discovery || {};
+  bool(dc.enabled, 'Network discovery');
+  intRange(dc.port, 1, 65535, 'Discovery port');
 
   const d = c.database;
   bool(d.managed, 'Managed database'); str(d.host, 'Database host', 128); port(d.port, 'Database port');
@@ -155,14 +189,44 @@ function validate(c) {
   intRange(s.passwordHistory, 0, 24, 'Password history');
   bool(s.ideLocalSignIn, 'Sign-in on this computer');
   if (typeof s.ideLocalUser !== 'string' || s.ideLocalUser.length > 64) errors.push('The account for sign-in on this computer must be a username');
+  bool(s.deviceApproval, 'Device approval');
+  bool(s.encryptDocuments, 'Document encryption');
+  const dir = s.directory || {};
+  bool(dir.enabled, 'Directory sign-in');
+  optStr(dir.url, 'Directory address', 300); optStr(dir.baseDn, 'Directory base DN', 500); optStr(dir.bindDn, 'Directory service account', 500);
+  ['userAttribute', 'nameAttribute', 'emailAttribute', 'groupAttribute'].forEach((k) => { if (typeof dir[k] !== 'string' || !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(dir[k])) errors.push('Directory ' + k + ' must be an attribute name'); });
+  bool(dir.autoCreate, 'Create directory users at their first sign-in'); bool(dir.verifyTls, 'Check the directory certificate');
+  intRange(dir.timeoutMs, 500, 60000, 'Directory time limit');
+  if (!Array.isArray(dir.groupRoles) || dir.groupRoles.length > 200 || dir.groupRoles.some((m) => !m || typeof m.group !== 'string' || !m.group.trim() || m.group.length > 500 || typeof m.role !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(m.role))) errors.push('Directory group roles must be a list of a group DN and a role code');
+  if (dir.enabled && !/^ldaps?:\/\//.test(dir.url || '')) errors.push('Directory sign-in needs the address of the directory server (ldap:// or ldaps://)');
+  const rl = s.rateLimit || {};
+  bool(rl.enabled, 'Rate limiting');
+  intRange(rl.perIpPerMinute, 10, 1000000, 'Requests a minute per address');
+  intRange(rl.perUserPerMinute, 10, 1000000, 'Requests a minute per user');
+  intRange(rl.authPerMinute, 1, 10000, 'Sign-in requests a minute per address');
+  intRange(rl.burst, 1, 100000, 'Burst');
+  bool(rl.exemptLocal, 'No limits for this computer');
 
   intRange(c.logging.retentionDays, 1, 3650, 'Log retention');
   if (typeof c.models.python !== 'string' || c.models.python.length > 260) errors.push('Python path must be text (empty: found automatically)');
+  bool((c.packages || {}).requireTrusted, 'Only packages of trusted publishers');
+  const ai = c.ai || {};
+  bool(ai.enabled, 'AI gateway');
+  optStr(ai.endpoint, 'AI server address', 300); optStr(ai.model, 'AI model', 120);
+  intRange(ai.timeoutMs, 1000, 600000, 'AI time limit');
+  intRange(ai.maxTokens, 16, 4000, 'AI answer length');
+  if (typeof ai.temperature !== 'number' || ai.temperature < 0 || ai.temperature > 2) errors.push('AI temperature must be 0 to 2');
+  // The server may be empty when the models are registered under AI Models.
+  if (ai.enabled && ai.endpoint) { const bad = require('../ai/gateway').checkEndpoint(ai.endpoint); if (bad) errors.push(bad); }
+  bool(ai.logText, 'Keep the AI questions and answers in the log');
+  intRange(ai.logRetentionDays, 1, 3650, 'AI log retention (days)');
   intRange(c.models.predictTimeoutMs, 1000, 600000, 'Prediction timeout');
   intRange(c.models.trainTimeoutMin, 1, 1440, 'Training time limit');
   bool(c.backup.enabled, 'Backup enabled');
   if (!require('../ecu/cron').isValid(c.backup.schedule)) errors.push('Backup schedule is not a valid cron expression');
   intRange(c.backup.keep, 1, 1000, 'Backups to keep');
+  bool(c.backup.encrypt, 'Encrypt backups');
+  if (typeof c.backup.incrementalSchedule !== 'string' || (c.backup.incrementalSchedule && !require('../ecu/cron').isValid(c.backup.incrementalSchedule))) errors.push('Incremental backup schedule is not a valid cron expression');
   return errors;
 }
 
@@ -204,6 +268,7 @@ function update(patch) {
   current = next;
   const restartRequired = ['consolePort', 'apiPort', 'wsPort'].some((k) => before.general[k] !== next.general[k]) ||
     before.network.bindAddress !== next.network.bindAddress ||
+    JSON.stringify(before.network.tls) !== JSON.stringify(next.network.tls) ||
     JSON.stringify(before.database) !== JSON.stringify(next.database) ||
     JSON.stringify(before.paths) !== JSON.stringify(next.paths);
   listeners.forEach((fn) => { try { fn(next, before); } catch (e) { /* listener errors must not break saving */ } });
@@ -251,4 +316,11 @@ function ensureSecrets() {
   return s;
 }
 
-module.exports = { DEFAULTS, LOG_LEVELS, configFile, load, get, update, restoreDefaults, onChange, validate, merge, ensureSecrets, loadSecrets, restrictFileAccess, hostname: os.hostname() };
+// Writes the secrets file (e.g. the backup passphrase key), readable only by this user.
+function writeSecrets(s) {
+  paths.ensureDir(paths.CONFIG_DIR);
+  writeAtomic(paths.SECRETS_FILE, JSON.stringify(s, null, 2));
+  restrictFileAccess(paths.SECRETS_FILE);
+}
+
+module.exports = { DEFAULTS, LOG_LEVELS, configFile, load, get, update, restoreDefaults, onChange, validate, merge, ensureSecrets, loadSecrets, writeSecrets, restrictFileAccess, hostname: os.hostname() };

@@ -35,7 +35,18 @@
     "corsOrigins": [
       "http://localhost",
       "http://127.0.0.1"
-    ]
+    ],
+    "tls": {
+      "enabled": false,
+      "port": 3501,
+      "certFile": "",
+      "keyFile": "",
+      "requireForRemote": false
+    },
+    "discovery": {
+      "enabled": false,
+      "port": 46109
+    }
   },
   "database": {
     "managed": true,
@@ -72,7 +83,31 @@
     "passwordMaxAgeDays": 0,
     "passwordHistory": 5,
     "ideLocalSignIn": true,
-    "ideLocalUser": ""
+    "ideLocalUser": "",
+    "deviceApproval": false,
+    "encryptDocuments": false,
+    "directory": {
+      "enabled": false,
+      "url": "",
+      "baseDn": "",
+      "bindDn": "",
+      "userAttribute": "uid",
+      "nameAttribute": "cn",
+      "emailAttribute": "mail",
+      "groupAttribute": "memberOf",
+      "autoCreate": false,
+      "verifyTls": true,
+      "timeoutMs": 5000,
+      "groupRoles": []
+    },
+    "rateLimit": {
+      "enabled": true,
+      "perIpPerMinute": 1200,
+      "perUserPerMinute": 600,
+      "authPerMinute": 20,
+      "burst": 200,
+      "exemptLocal": true
+    }
   },
   "logging": {
     "retentionDays": 30
@@ -82,9 +117,24 @@
     "predictTimeoutMs": 30000,
     "trainTimeoutMin": 30
   },
+  "ai": {
+    "enabled": false,
+    "endpoint": "",
+    "model": "",
+    "timeoutMs": 60000,
+    "maxTokens": 800,
+    "temperature": 0.2,
+    "logText": false,
+    "logRetentionDays": 90
+  },
   "backup": {
     "enabled": false,
     "schedule": "0 2 * * *",
-    "keep": 3
+    "keep": 3,
+    "incrementalSchedule": "",
+    "encrypt": false
+  },
+  "packages": {
+    "requireTrusted": false
   }
 }

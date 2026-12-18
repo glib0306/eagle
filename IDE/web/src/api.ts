@@ -1,9 +1,16 @@
 // The Eagle IIMS IDE's access to Eagle Engine: every call goes through Electron's main process (window.eagleide.api).
+// An editor tab moved to a window of its own.
+export interface PopoutTab { id: string; kind: string; ref: string; title: string; icon: string }
+// An Eagle Engine that answered on the local network.
+export interface FoundServer { name: string; serverId: string; host: string; address: string; version: string; apiPort: number | null; consolePort: number | null; httpsPort: number | null }
 export interface Bridge {
+  discover(port?: number): Promise<FoundServer[]>;
   getSettings(): Promise<Settings>;
   setSettings(patch: Partial<Settings>): Promise<Settings>;
   identity(): Promise<any>;
-  login(username: string, password: string): Promise<{ user: User; expiresInMin: number }>;
+  // { mfaRequired, mfaToken } when the user has two-step sign-in on: loginMfa with the code from the app comes next.
+  login(username: string, password: string): Promise<{ user: User; expiresInMin: number; mfaRequired?: undefined } | { mfaRequired: true; mfaToken: string; user?: undefined }>;
+  loginMfa(mfaToken: string, code: string): Promise<{ user: User; expiresInMin: number }>;
   // Sign-in on the computer Eagle Engine runs on, without a password; null when not offered.
   localLogin(): Promise<{ user: User; expiresInMin: number } | null>;
   // First-run setup on the computer Eagle Engine runs on: the first System Administrator, then signed in as that user.
@@ -56,6 +63,14 @@ export interface Bridge {
   watchExecution(id: number, on: boolean): Promise<boolean>;
   pickSerial(portId: string): void;
   window(cmd: 'minimize' | 'maximize' | 'close' | 'devtools' | 'reload' | 'fullscreen'): void;
+  popoutOpen(tab: PopoutTab): Promise<{ id: string; existing: boolean }>;
+  popoutList(): Promise<string[]>;
+  popoutFocus(id: string): Promise<boolean>;
+  popoutDock(): Promise<boolean>;
+  popoutOpenInMain(tab: PopoutTab): Promise<boolean>;
+  popoutProbe(o?: { id: string; click: string }): Promise<any>;
+  onPopoutDocked(fn: (m: { tab: PopoutTab; focus: boolean }) => void): () => void;
+  onPopoutOpen(fn: (m: { tab: PopoutTab }) => void): () => void;
   onWsMessage(fn: (m: { topic: string; data: any; ts: number }) => void): () => void;
   onConnState(fn: (s: { ws?: string; session?: string }) => void): () => void;
   onSerialPorts(fn: (ports: SerialPortInfo[]) => void): () => void;
@@ -157,14 +172,18 @@ export function qs(o: Record<string, any>): string {
 
 // ---- Eagle Engine resource types ----
 export type Domain = 'common' | 'erp' | 'mes' | 'cps';
-export interface Project { id: number; code: string; name: string; description: string | null; domain: Domain; version: string; status: string; deployedAt: string | null; counts: { activities: number; scripts: number; workflows: number }; packageName: string | null; updatedAt: string; createdAt?: string; createdBy?: string | null }
+export interface Project { id: number; code: string; name: string; description: string | null; domain: Domain; version: string; status: string; deployedAt: string | null; counts: { activities: number; scripts: number; workflows: number }; packageName: string | null; updatedAt: string; createdAt?: string; createdBy?: string | null; owner?: string | null; industry?: string | null; archivedAt?: string | null }
 export interface ArgDef { name: string; type: string; required?: boolean; default?: any; description?: string }
 export interface CatalogBase { id: number; code: string; name: string; description: string | null; domain: Domain; version: number; timeoutMs: number | null; projectId: number | null; projectCode: string | null; projectStatus: string | null; packageName: string | null; updatedAt: string }
 export interface Activity extends CatalogBase { type: 'simple' | 'scripting' | 'process'; handler: string | null; scriptCode: string | null; workflowCode: string | null; inputArgs: ArgDef[]; outputArgs: ArgDef[]; config: any; requiredPermission: string | null; enabled: boolean; grants?: string[]; lockConfig?: boolean }
 export interface Script extends CatalogBase { language: string; source?: string; lines: number }
-export interface WfNode { id: string; type: string; name?: string; ref?: string; input?: Record<string, string>; output?: string; duration?: number; retries?: number; onError?: string; assign?: Record<string, string>; x?: number; y?: number }
-export interface WfFlow { id: string; from: string; to: string; condition?: string; isDefault?: boolean }
-export interface WfDef { nodes: WfNode[]; flows: WfFlow[] }
+export interface WfNode { id: string; type: string; name?: string; ref?: string; input?: Record<string, string>; output?: string; duration?: number; retries?: number; onError?: string; assign?: Record<string, string>; x?: number; y?: number;
+  kind?: string; assignee?: string; title?: string; description?: string; priority?: string; dueMinutes?: number; escalateMinutes?: number; escalateTo?: string;
+  recipients?: string[]; body?: string | Record<string, string>; mode?: string; items?: string; as?: string; condition?: string; max?: number; message?: string;
+  method?: string; url?: string; acceptErrors?: boolean; prompt?: string; system?: string; op?: string; table?: string; values?: Record<string, string>; key?: string;
+  filters?: { column: string; op?: string; value: string }[]; limit?: number; event?: string; timeoutSec?: number }
+export interface WfFlow { id: string; from: string; to: string; condition?: string; isDefault?: boolean; isError?: boolean }
+export interface WfDef { nodes: WfNode[]; flows: WfFlow[]; output?: string[] }
 export interface Workflow extends CatalogBase { definition?: WfDef; nodeCount: number }
 export interface Resource { id: number; kind: string; code: string; name: string; description: string; domain: Domain; projectId: number | null; projectCode: string | null; packageId: number | null; version: number; appliedVersion: number | null; content?: any; updatedAt: string; updatedBy: string | null }
 export interface Execution { id: number; type: string; targetCode: string; targetName: string; domain: string; status: string; progress: number; input: any; output: any; error: string | null; username: string; queuedAt: string; startedAt: string | null; finishedAt: string | null; durationMs: number | null; attempt?: number; triggerType?: string; triggerId?: number | null; correlationId?: string | null; parentId?: number | null; timeoutMs?: number | null; targetVersion?: string; logs?: { ts: string; level: string; step: string | null; message: string }[]; state?: any }

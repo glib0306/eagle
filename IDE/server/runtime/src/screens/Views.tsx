@@ -12,7 +12,41 @@ import { computeAll, display, colName } from '@shared/formula';
 import { AppSource, Screen } from '../source';
 import { SceneView, SceneContent, SceneValues, loadSceneValues, valueText, SCENE_CSS } from '@shared/scene3d';
 import { RecordForm } from './Table';
-import { Btn, ErrorBox, Empty, Field, fmtCell, saveText } from '../ui';
+import { Btn, ErrorBox, Empty, Field, fmtCell, saveText, saveBase64 } from '../ui';
+import { isOnline, post } from '../conn';
+
+// SRS 6.2: how long a form or dashboard screen takes until its data is shown (no request open for 200 ms after the
+// first paint). Reported once per opening to Eagle Engine, where Administer › Performance compares it with the target.
+type ISource = ReturnType<AppSource['interfaceSource']>;
+function useScreenTiming(kind: string, ref: string, base: ISource): ISource {
+  const st = useRef({ t0: 0, pending: 0, calls: 0, last: 0, painted: 0, sent: false });
+  const source = useMemo<ISource>(() => {
+    const s = st.current;
+    const wrap = <T,>(p: Promise<T>): Promise<T> => { if (s.sent) return p; s.pending++; s.calls++; const done = () => { s.pending--; s.last = performance.now(); }; return p.then((v) => { done(); return v; }, (e) => { done(); throw e; }); };
+    return { query: (spec) => wrap(base.query(spec)), rows: (t, o) => wrap(base.rows(t, o)), run: (c, i) => wrap(base.run(c, i)) };
+  }, [base]);
+  useEffect(() => {
+    const s = st.current;
+    // The requests in flight are not reset: the screen's parts start theirs before this effect runs.
+    s.t0 = performance.now(); s.calls = 0; s.last = s.t0; s.painted = 0; s.sent = false;
+    const raf = requestAnimationFrame(() => { s.painted = performance.now(); });
+    const timer = setInterval(() => {
+      const now = performance.now();
+      if (s.sent) return;
+      // A hidden window may not run animation frames: the first tick after the commit counts as the first paint.
+      if (!s.painted) { s.painted = now; return; }
+      if (now - s.t0 > 60000) { s.sent = true; clearInterval(timer); return; }
+      if (s.pending === 0 && now - Math.max(s.last, s.painted) >= 200) {
+        s.sent = true; clearInterval(timer);
+        const ms = Math.round(Math.max(s.last, s.painted) - s.t0);
+        if (isOnline() && (kind === 'form' || kind === 'dashboard')) post('/performance/samples', { kind, ref, ms }).catch(() => { /* not reported */ });
+        (window as any).__eagleScreenTiming = { kind, ref, ms, requests: s.calls };
+      }
+    }, 50);
+    return () => { cancelAnimationFrame(raf); clearInterval(timer); };
+  }, [kind, ref]);
+  return source;
+}
 
 // Fits the designed width to the screen (phones) without changing the design.
 function useFit(width: number) {
@@ -32,7 +66,8 @@ export function InterfaceScreen({ src, screen, version }: { src: AppSource; scre
   const res = screen.resource;
   const content = res ? res.content : null;
   const { ref, scale } = useFit(content ? content.width || 800 : 800);
-  const source = useMemo(() => src.interfaceSource(), [src]);
+  const base = useMemo(() => src.interfaceSource(), [src]);
+  const source = useScreenTiming(screen.type, src.def.code + '/' + (res ? res.code : screen.id), base);
   if (!content) return <Empty icon="form">This screen is not available</Empty>;
   // A responsive page reflows itself to the screen; a fixed page is scaled down to fit.
   if (content.responsive) return <div className="screen" ref={ref}><InterfaceRuntime key={version} content={content} kind={screen.type} source={source} /></div>;
@@ -71,6 +106,11 @@ export function ReportScreen({ src, screen, version, brand }: { src: AppSource; 
     if (window.eagleShell && window.eagleShell.print) { window.eagleShell.print(reportHtml(meta, content, data, pv, cols, true, brand)); return; }
     const w = frame.current && frame.current.contentWindow; if (w) { w.focus(); w.print(); }
   };
+  const excel = async () => {
+    setBusy(true); setErr(null);
+    try { const r = await src.exportReport({ content, title: name, params: pv, format: 'xlsx' }); await saveBase64(r.name, r.base64, r.mime); }
+    catch (e) { setErr(e); } finally { setBusy(false); }
+  };
   const csv = () => {
     const rows = data || [];
     const keys = rows[0] ? Object.keys(rows[0]) : [];
@@ -91,6 +131,7 @@ export function ReportScreen({ src, screen, version, brand }: { src: AppSource; 
         <span className="grow" />
         <span className="dim small">{data ? data.length + ' row(s)' : ''}</span>
         <Btn icon="download" disabled={!data} onClick={csv}>CSV</Btn>
+        <Btn icon="table" disabled={!data || busy || !isOnline()} title={isOnline() ? undefined : 'Excel files are made by Eagle Engine: connect first'} onClick={excel}>Excel</Btn>
         <Btn icon="file" disabled={!data} onClick={print}>Print</Btn>
       </div>
       <ErrorBox error={err} />

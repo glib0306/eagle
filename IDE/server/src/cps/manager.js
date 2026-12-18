@@ -166,6 +166,18 @@ function onMessage(m) {
       if (p) { state.pendingWrites.delete(m.requestId); p(m); }
       break;
     }
+    case 'scans': {
+      // Codes read by RFID, barcode and QR scanners: a device event each and the business event device.scan.
+      const d = state.devices.get(m.deviceId);
+      if (!d) break;
+      (m.items || []).slice(0, 100).forEach((it) => {
+        const code = String(it.code || '').slice(0, 128);
+        if (!code) return;
+        deviceEvent(m.deviceId, d.code, 'info', 'scan', 'Scanned ' + code).catch((e) => log.error('Scan event failed', e));
+        publish('device.scan', { device: d.code, code, at: it.at });
+      });
+      break;
+    }
     case 'workerError': log.error('CPS worker error: ' + m.error); break;
     default: break;
   }

@@ -1,13 +1,13 @@
 // Applications: the ERP, MES and CPS applications designed in the IDE, the devices that keep their data offline and the
 // changes those devices sent. Their editions (Windows exe, web) are built in Build.
 import { useMemo, useState } from 'react';
-import { get } from '../api';
+import { get, post, put } from '../api';
 import { Icon } from '@shared/icons';
 import { useSession } from '../store';
 import { AppRes } from './AppBuild';
-import { Badge, Btn, Empty, ErrorBox, fmtTime, Kpis, Loading, NoAccess, PageHead, Panel, Tabs, useLoad } from '@shared/ui';
+import { Badge, Btn, Empty, ErrorBox, fmtTime, Kpis, Loading, NoAccess, PageHead, Panel, Tabs, Toggle, useAction, useLoad } from '@shared/ui';
 
-interface Device { deviceId: string; app: string; username: string; platform: string; runtimeVersion: string | null; appVersion: number | null; lastSnapshotAt: string | null; lastPushAt: string | null; applied: number; conflicts: number; rejected: number; firstSeenAt: string }
+interface Device { deviceId: string; app: string; username: string; platform: string; runtimeVersion: string | null; appVersion: number | null; lastSnapshotAt: string | null; lastPushAt: string | null; applied: number; conflicts: number; rejected: number; firstSeenAt: string; status?: 'active' | 'pending' | 'revoked'; statusBy?: string | null }
 interface Change { changeId: string; app: string; deviceId: string; username: string; table: string; op: string; status: string; key: any; reason: string | null; at: string }
 
 const PLATFORM_ICON: Record<string, string> = { web: 'globe', windows: 'desktop' };
@@ -19,7 +19,15 @@ export default function Applications() {
   const [app, setApp] = useState('');
   const [status, setStatus] = useState('');
   const apps = useLoad(() => get<{ items: AppRes[] }>('/resources?kind=app').then((r) => r.items).catch(() => [] as AppRes[]), []);
-  const devices = useLoad(() => get<{ items: Device[] }>('/app-devices').then((r) => r.items), []);
+  const devList = useLoad(() => get<{ items: Device[]; approval: boolean }>('/app-devices'), []);
+  const devices = { data: devList.data ? devList.data.items : null, reload: devList.reload, error: devList.error };
+  const approval = !!(devList.data && devList.data.approval);
+  const { run: act, busy: acting } = useAction();
+  const setDevice = (d: Device, action: 'approve' | 'revoke' | 'restore') => {
+    if (action === 'revoke' && !window.confirm('Block device ' + d.deviceId.slice(0, 12) + '… for every application and user? Its offline copy is removed at its next sync.')) return;
+    act('Device', () => post('/app-devices/' + encodeURIComponent(d.deviceId) + '/' + action), action === 'approve' ? 'Device approved' : action === 'revoke' ? 'Device blocked' : 'Device allowed again').then(() => devList.reload());
+  };
+  const setApproval = (v: boolean) => act('Device approval', () => put('/settings', { security: { deviceApproval: v } }), v ? 'New devices now wait for approval' : 'New devices are accepted at once').then(() => devList.reload());
   const changes = useLoad(() => get<{ items: Change[] }>('/app-sync-changes?limit=500' + (app ? '&app=' + encodeURIComponent(app) : '') + (status ? '&status=' + status : '')).then((r) => r.items), [app, status]);
   const D = devices.data || [];
   const A = apps.data || [];
@@ -64,15 +72,20 @@ export default function Applications() {
         </Panel>
       ) : null}
       {tab === 'devices' ? (
-        <Panel title="Devices with an offline copy" icon="desktop" actions={<AppFilter apps={A} value={app} onChange={setApp} />}>
+        <Panel title="Devices with an offline copy" icon="desktop" actions={<div className="row gap">
+          {s.can('settings.manage') ? <label className="row gap small" title="When on, a device that has never synchronised waits until an administrator approves it"><Toggle value={approval} onValue={setApproval} disabled={!!acting} />New devices need approval</label> : null}
+          <AppFilter apps={A} value={app} onChange={setApp} /></div>}>
           {shown.length ? (
             <table className="grid-table">
-              <thead><tr><th>Application</th><th>User</th><th>Platform</th><th>Device</th><th>Runtime</th><th>Last copy</th><th>Last upload</th><th>Applied</th><th>Conflicts</th><th>Rejected</th><th>First seen</th></tr></thead>
+              <thead><tr><th>Application</th><th>User</th><th>Platform</th><th>Device</th><th>Runtime</th><th>Last copy</th><th>Last upload</th><th>Applied</th><th>Conflicts</th><th>Rejected</th><th>First seen</th><th>Status</th><th /></tr></thead>
               <tbody>{shown.map((d) => (
                 <tr key={d.deviceId + d.app + d.username}><td className="mono">{d.app}</td><td>{d.username}</td>
                   <td><Icon name={PLATFORM_ICON[d.platform] || 'cube'} size={13} /> {d.platform}</td><td className="mono dim">{d.deviceId.slice(0, 12)}…</td><td>{d.runtimeVersion || '-'}</td>
                   <td>{fmtTime(d.lastSnapshotAt)}</td><td>{fmtTime(d.lastPushAt)}</td><td>{d.applied}</td>
-                  <td>{d.conflicts ? <Badge status="warning">{d.conflicts}</Badge> : 0}</td><td>{d.rejected ? <Badge status="error">{d.rejected}</Badge> : 0}</td><td>{fmtTime(d.firstSeenAt)}</td></tr>))}</tbody>
+                  <td>{d.conflicts ? <Badge status="warning">{d.conflicts}</Badge> : 0}</td><td>{d.rejected ? <Badge status="error">{d.rejected}</Badge> : 0}</td><td>{fmtTime(d.firstSeenAt)}</td>
+                  <td><Badge status={d.status === 'revoked' ? 'error' : d.status === 'pending' ? 'warning' : 'success'}>{d.status === 'revoked' ? 'Blocked' : d.status === 'pending' ? 'Waiting for approval' : 'Allowed'}</Badge>{d.statusBy ? <div className="dim small">{d.statusBy}</div> : null}</td>
+                  <td className="row gap">{s.can('users.manage') ? (d.status === 'pending' ? <><Btn small kind="success" icon="check" onClick={() => setDevice(d, 'approve')}>Approve</Btn><Btn small icon="lock" onClick={() => setDevice(d, 'revoke')}>Block</Btn></>
+                    : d.status === 'revoked' ? <Btn small icon="undo" onClick={() => setDevice(d, 'restore')}>Allow again</Btn> : <Btn small icon="lock" onClick={() => setDevice(d, 'revoke')}>Block</Btn>) : null}</td></tr>))}</tbody>
             </table>
           ) : <Empty icon="desktop">No device has synchronised {app ? app : 'an application'} yet.</Empty>}
         </Panel>

@@ -117,8 +117,17 @@ r.post('/models-plugins', P('models.manage'), P('settings.manage'), wrap(async (
   try {
     files.forEach((f) => { const to = path.join(tmp, f.path); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, f.data); });
     const replaced = fs.existsSync(dest);
+    // The Python worker may have the old version's files open: it is stopped first (started again on the next call).
+    python.stop();
     if (replaced) removeDir(dest);
-    fs.renameSync(tmp, dest);
+    // Windows can hold a folder for a moment after its files were closed or removed (indexer, antivirus): retried.
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, dest); break; } catch (e) {
+        if (i >= 20 || ['EPERM', 'EACCES', 'EBUSY'].indexOf(e.code) < 0) throw e;
+        await new Promise((r) => setTimeout(r, 100 + i * 50));
+        if (fs.existsSync(dest)) removeDir(dest);
+      }
+    }
     python.restart();
     await audit.change(req, 'model.plugin.install', { resourceType: 'model-plugin', resourceId: b.name, details: { version: info.version || null, files: files.length, bytes: total, replaced } });
   } catch (e) { if (fs.existsSync(tmp)) removeDir(tmp); throw e; }

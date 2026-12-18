@@ -5,13 +5,18 @@
 // content: {
 //   title, domain: erp|mes|cps|common, description, home: <screen id>, branding: { color, logo (data URL), company },
 //   screens: [{ id, title, icon, type, ... }]
-//     table      { table, columns?: [col], filters?: [...], orderBy?, desc?, create?, edit?, delete?, pageSize? }
+//     table      { table, columns?: [col], filters?: [...], orderBy?, desc?, create?, edit?, delete?, pageSize?,
+//                  board?: { column, title? } (cards in a column per value; dragging a card changes the value),
+//                  calendar?: { column (a date or date-time), title? } (a month of rows by that date) }
 //                list, search, detail and edit screens generated from the data model
 //     form       { form: <form resource code> }         dashboard | report | map | spreadsheet | scene { resource: <code> }
 //     activity   { activity: <code> }                   tasks | messages   (the user's task inbox / messages)
 //     catalog    every Business Activity the user may run  history  the user's own runs (cancel, run again)
 //   menu: [{ label, icon, screens: [screen id] }]        (default: one group per screen type)
-//   offline: { enabled, tables: [{ table, filters?, edit? }], activities: [code] }
+//   offline: { enabled, conflict, tables: [{ table, filters?, edit?, conflict? }], activities: [code] }
+//     conflict (SRS CLI-001 resolution policy, the application's and per table): ask (default: the user decides on the
+//     Sync screen), server (the server's row is kept), device (the device's change is applied), merge (the device's
+//     values are applied except for columns changed on the server meanwhile).
 //   read: [table]                                         (more tables its dashboards, reports and forms read)
 //   selfService: { enabled, share?, permission? }        users make their own dashboards, reports and maps from the
 //                tables they may read (share: they may also share them with the application's users)
@@ -27,6 +32,7 @@ const TYPES = ['table', 'form', 'dashboard', 'report', 'map', 'spreadsheet', 'sc
 const RESOURCE_TYPES = ['dashboard', 'report', 'map', 'spreadsheet', 'scene'];
 const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const TABLE_RE = /^[a-z][a-z0-9_]{0,59}$/;
+const CONFLICT_POLICIES = ['ask', 'server', 'device', 'merge'];
 const CODE_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,99}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const PERM_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$/;
@@ -56,6 +62,13 @@ function validate(c) {
       if (s.columns !== undefined && !(Array.isArray(s.columns) && s.columns.every((x) => typeof x === 'string'))) errors.push(s.id + ': columns must be a list of column names');
       if (s.filters !== undefined && !Array.isArray(s.filters)) errors.push(s.id + ': filters must be a list');
       if (s.pageSize !== undefined && !(Number.isInteger(s.pageSize) && s.pageSize >= 5 && s.pageSize <= 500)) errors.push(s.id + ': page size must be 5-500');
+      [['board', 'Board'], ['calendar', 'Calendar']].forEach(([k, what]) => {
+        const v = s[k];
+        if (v === undefined || v === null) return;
+        if (typeof v !== 'object' || Array.isArray(v)) { errors.push(s.id + ': ' + k + ' must be an object'); return; }
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v.column || '')) errors.push(s.id + ': ' + what + ' needs the column it is ' + (k === 'board' ? 'grouped' : 'placed') + ' by');
+        if (v.title !== undefined && v.title !== '' && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(v.title)) errors.push(s.id + ': ' + what + ' title must be a column');
+      });
     }
     if (s.type === 'form' && !CODE_RE.test(s.form || '')) errors.push(s.id + ': choose a form');
     if (RESOURCE_TYPES.indexOf(s.type) >= 0 && !CODE_RE.test(s.resource || '')) errors.push(s.id + ': choose a ' + s.type);
@@ -82,7 +95,9 @@ function validate(c) {
     const o = c.offline;
     if (!o || typeof o !== 'object') errors.push('offline must be an object');
     else {
+      if (o.conflict !== undefined && CONFLICT_POLICIES.indexOf(o.conflict) < 0) errors.push('offline.conflict must be ' + CONFLICT_POLICIES.join(', '));
       (Array.isArray(o.tables) ? o.tables : []).forEach((t) => {
+        if (t && t.conflict !== undefined && CONFLICT_POLICIES.indexOf(t.conflict) < 0) errors.push('Offline table ' + t.table + ': conflict must be ' + CONFLICT_POLICIES.join(', '));
         if (!t || !TABLE_RE.test(t.table || '')) errors.push('Offline table ' + (t && t.table) + ' is invalid');
         else if (t.permission !== undefined && t.permission !== '' && !PERM_RE.test(String(t.permission))) errors.push('Offline table ' + t.table + ': permission is not a permission code');
       });
@@ -123,4 +138,4 @@ async function find(code) {
   return db.one("SELECT r.*, p.code AS project_code, p.status AS project_status FROM business_resources r LEFT JOIN business_projects p ON p.id = r.project_id WHERE r.kind = 'app' AND r.code = ?", [code]);
 }
 
-module.exports = { TYPES, DOMAINS, validate, rights, permitted, requiredPermissions, find };
+module.exports = { TYPES, DOMAINS, CONFLICT_POLICIES, validate, rights, permitted, requiredPermissions, find };

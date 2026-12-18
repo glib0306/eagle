@@ -95,14 +95,48 @@ function nextBackup() {
 
 r.get('/backups', P('settings.view'), wrap(async (req, res) => {
   const rows = await db.query('SELECT * FROM backups ORDER BY id DESC LIMIT 100');
-  res.json({ items: rows.map((b) => ({ id: b.id, fileName: b.file_name, sizeBytes: Number(b.size_bytes), sha256: b.sha256, status: b.status, trigger: b.trigger_type, createdBy: b.created_by, error: b.error, startedAt: b.started_at, finishedAt: b.finished_at, available: !!backup.filePath(b.file_name) })), running: backup.isRunning(), schedule: config.get().backup, nextRun: nextBackup(), directory: paths.resolve(config.get().paths.backups), disk: require('../core/metrics').current().diskInfo || null });
+  const changed = (b) => { try { const c = JSON.parse(b.changed_tables || 'null'); return c ? { tables: c.dumped.length, dropped: c.dropped.length } : null; } catch (e) { return null; } };
+  res.json({ items: rows.map((b) => ({ id: b.id, fileName: b.file_name, sizeBytes: Number(b.size_bytes), sha256: b.sha256, status: b.status, trigger: b.trigger_type, createdBy: b.created_by, error: b.error, startedAt: b.started_at, finishedAt: b.finished_at, available: !!backup.filePath(b.file_name),
+    kind: b.kind || 'full', encrypted: !!b.encrypted, baseId: b.base_id || null, parentId: b.parent_id || null, changed: changed(b) })), running: backup.isRunning(), schedule: config.get().backup, nextRun: nextBackup(), directory: paths.resolve(config.get().paths.backups), disk: require('../core/metrics').current().diskInfo || null, encryption: backup.encryption() });
 }));
 
+// { kind: 'incremental' }: only the tables changed since the last backup (a full one when there is none to continue).
 r.post('/backups', P('backup.manage'), wrap(async (req, res) => {
-  const b = await backup.create('manual', req.user.username);
-  await audit.record(req, 'backup.create', { resourceType: 'backup', resourceId: b.file_name });
-  res.status(201).json({ id: b.id, fileName: b.file_name, sizeBytes: Number(b.size_bytes), sha256: b.sha256, status: b.status });
+  const kind = (req.body || {}).kind === 'incremental' ? 'incremental' : 'full';
+  const b = await backup.create('manual', req.user.username, { kind });
+  if (b.unchanged) return res.json({ unchanged: true, parent: b.parent, message: 'Nothing changed since ' + b.parent + '; no incremental backup was needed' });
+  await audit.record(req, 'backup.create', { resourceType: 'backup', resourceId: b.file_name, details: { kind: b.kind, encrypted: !!b.encrypted } });
+  res.status(201).json({ id: b.id, fileName: b.file_name, sizeBytes: Number(b.size_bytes), sha256: b.sha256, status: b.status, kind: b.kind, encrypted: !!b.encrypted });
 }));
+
+// The backup passphrase: later backups are encrypted with a key from it, so they open on another computer with the same
+// passphrase. Needs the user's own password; '' removes it (backups then use this installation's key).
+r.put('/backups/passphrase', P('backup.manage'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const u = await db.one('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
+  if (!(await require('../security/passwords').verify(String(b.password || ''), u.password_hash))) {
+    await audit.violation(req, 'backup.passphrase', { details: 'Wrong current password' });
+    throw new HttpError(400, 'Current password is incorrect');
+  }
+  const out = backup.setPassphrase(String(b.passphrase || ''));
+  await audit.change(req, 'backup.passphrase', { resourceType: 'backup', resourceId: 'passphrase', details: { set: out.passphrase } });
+  res.json(out);
+}));
+
+// Restores a backup (and those it builds on) into a scratch database and compares every table's checksum.
+r.post('/backups/:file/test-restore', P('backup.manage'), wrap(async (req, res) => {
+  const out = await backup.testRestore(req.params.file, req.user.username);
+  await audit.record(req, 'backup.test_restore', { resourceType: 'backup', resourceId: req.params.file, outcome: out.ok ? 'success' : 'failure', details: { tables: out.checked, rows: out.rows, missing: out.missing.length, mismatched: out.mismatched.length } });
+  res.json(out);
+}));
+// Puts back the settings saved with a backup (not database, paths, network).
+r.post('/backups/:file/restore-settings', P('settings.manage'), wrap(async (req, res) => {
+  const out = await backup.restoreSettings(req.params.file);
+  await audit.change(req, 'backup.restore_settings', { resourceType: 'backup', resourceId: req.params.file, details: out });
+  res.json(out);
+}));
+// Restores and test restores: who, when, which backups, the result.
+r.get('/backup-recoveries', P('settings.view'), wrap(async (req, res) => { res.json({ items: await backup.recoveries(req.query.limit) }); }));
 
 r.post('/backups/:file/verify', P('backup.manage'), wrap(async (req, res) => {
   const v = await backup.verify(req.params.file);

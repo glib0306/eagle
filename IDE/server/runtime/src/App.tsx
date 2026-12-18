@@ -2,10 +2,10 @@
 // for) and renders an application from its definition: menu, screens, connection state and offline sync.
 import React, { useCallback, useEffect, useReducer, useState } from 'react';
 import { Icon } from '@shared/icons';
-import { loadBoot, bootInfo, serverBase, setServerBase, servedByServer, session, login, logout, changePassword, isOnline, isExpired, onConnChange, watchConnection, get, errorText, Boot } from './conn';
+import { loadBoot, bootInfo, serverBase, setServerBase, servedByServer, session, login, loginMfa, logout, changePassword, isOnline, isExpired, onConnChange, watchConnection, get, errorText, Boot } from './conn';
 import { kvGet, kvSet } from './store';
 import { LocalDb } from './local';
-import { AppSource, AppDef, AppSummary, Screen } from './source';
+import { AppSource, AppDef, AppSummary, Screen, announce } from './source';
 import { Btn, ErrorBox, Empty, Field, Loading, Note, Toasts, toast } from './ui';
 import { TableScreen } from './screens/Table';
 import { ActivityScreen, TasksScreen, MessagesScreen, CatalogScreen, HistoryScreen } from './screens/Work';
@@ -53,14 +53,25 @@ function Login({ onDone, relogin }: { onDone(): void; relogin?: boolean }) {
   const [server, setServer] = useState(serverBase());
   const [username, setUsername] = useState(s ? s.user.username : localStorage.getItem('eagle.lastUser') || '');
   const [password, setPassword] = useState('');
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<any>(null);
   const askServer = !servedByServer() && !boot.locked;
   const submit = async () => {
     setBusy(true); setErr(null);
     try {
-      if (askServer) setServerBase(server);
-      await login(username.trim(), password);
+      if (mfaToken) {
+        try { await loginMfa(mfaToken, code.trim()); } catch (e: any) {
+          setCode('');
+          if (/expired|again/i.test(String(e && e.message))) { setMfaToken(null); setPassword(''); }
+          throw e;
+        }
+      } else {
+        if (askServer) setServerBase(server);
+        const r = await login(username.trim(), password);
+        if ('mfaToken' in r) { setMfaToken(r.mfaToken); setCode(''); return; }
+      }
       localStorage.setItem('eagle.lastUser', username.trim());
       onDone();
     } catch (e) { setErr(e); } finally { setBusy(false); }
@@ -69,12 +80,20 @@ function Login({ onDone, relogin }: { onDone(): void; relogin?: boolean }) {
     <div className="login">
       <form className="card login-card" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="login-brand">{boot.logo ? <img src={boot.logo} alt="" /> : <Icon name="cube" size={40} />}<div><h1>{boot.title || 'Eagle Applications'}{boot.test ? <span className="test-mark">TEST</span> : null}</h1><small>{relogin ? 'Your session ended. Sign in again; nothing on this device is lost.' : 'Sign in to continue'}</small></div></div>
+        {mfaToken ? <>
+          <Note kind="info">Two-step sign-in: enter the 6-digit code that the authenticator app on your phone shows, or one of your recovery codes.</Note>
+          <Field label="Sign-in code"><input name="mfa-code" autoFocus value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" /></Field>
+          <ErrorBox error={err} />
+          <Btn kind="primary" type="submit" busy={busy} disabled={!code.trim()}>Verify and sign in</Btn>
+          <Btn type="button" onClick={() => { setMfaToken(null); setCode(''); setPassword(''); setErr(null); }}>Back</Btn>
+        </> : <>
         {askServer ? <Field label="Server address" hint="Eagle Engine on your network, e.g. http://192.168.1.10:46101"><input value={server} onChange={(e) => setServer(e.target.value)} placeholder="http://server:3001" autoCapitalize="off" autoCorrect="off" /></Field> : null}
         <Field label="User name"><input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="off" autoCorrect="off" disabled={!!relogin} /></Field>
         <Field label="Password"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></Field>
         <ErrorBox error={err} />
         {!isOnline() ? <Note kind="warn">No connection to the server. Signing in needs the network once; afterwards applications that work offline open without it.</Note> : null}
         <Btn kind="primary" type="submit" busy={busy} disabled={!username || !password}>Sign in</Btn>
+        </>}
       </form>
     </div>
   );
@@ -186,11 +205,13 @@ function AppShell({ code, screenId }: { code: string; screenId: string | null })
     setSyncErr(null);
     a.local.sync(a.def.code).then((rep) => {
       setVersion((v) => v + 1);
-      if (rep.conflicts) toast(rep.conflicts + ' change(s) conflict with the server: see Sync', 'error');
-      else if (rep.rejected) toast(rep.rejected + ' change(s) refused by the server: see Sync', 'error');
-      else if (rep.applied || rep.runs) toast('Sent ' + (rep.applied + rep.runs) + ' change(s) to the server', 'ok');
-    }).catch((e) => setSyncErr(e));
-  }, []);
+      announce(rep);
+    }).catch((e) => {
+      // Blocked by an administrator: the offline copy of this application is removed from the device.
+      if (e && e.details && e.details.code === 'DEVICE_REVOKED') LocalDb.forget(s.server, a.def.code, s.user.username).catch(() => undefined);
+      setSyncErr(e);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let alive = true; let off: (() => void) | null = null;

@@ -10,6 +10,7 @@ import { RES_KINDS, STUDIOS, kindInfo, useCommands, setCommands, Commands } from
 import { NewDialog } from '../App';
 import { hubById, hubViews, hubShown, showInHub, onHubShown } from '../pages';
 import Dashboard from './Dashboard';
+import DataSources from './DataSources';
 // The Start Page is part of the window. The other editors are separate modules: the window starts without parsing
 // them, and preloadEditors() loads them in the background once it is shown, so opening a studio stays instant.
 const LOAD = {
@@ -19,7 +20,7 @@ const LOAD = {
   hardware: () => import('./Hardware'), cps: () => import('./CpsProgram'), models: () => import('./Models'),
   simulation: () => import('./Simulation'), packages: () => import('./Packages'), debug: () => import('./Debugger'),
   app: () => import('./AppDesigner'), admin: () => import('../admin/AdminHost'),
-  server: () => import('../server/ServerHost'), map: () => import('./Map'), scene: () => import('./Scene')
+  server: () => import('../server/ServerHost'), map: () => import('./Map'), scene: () => import('./Scene'), decision: () => import('./Decision'), plugin: () => import('./Plugin')
 };
 let preloading = false;
 export function preloadEditors() {
@@ -55,6 +56,8 @@ const TestSuiteEditor = lazy(LOAD.simulation);
 const PackageManager = lazy(LOAD.packages);
 const Debugger = lazy(LOAD.debug);
 const AppDesigner = lazy(LOAD.app);
+const DecisionDesigner = lazy(LOAD.decision);
+const PluginDesigner = lazy(LOAD.plugin);
 const AdminHost = lazy(LOAD.admin) as React.ComponentType<{ page: string; local?: boolean }>;
 const ServerHost = lazy(LOAD.server);
 const LocalEngineBar = lazy(() => import('../server/ServerHost').then((m) => ({ default: m.LocalEngineBar })));
@@ -178,9 +181,9 @@ const MapDesigner = lazy(LOAD.map);
 const SceneDesigner = lazy(LOAD.scene);
 
 const DESIGNERS: Record<string, React.ComponentType<DesignerProps>> = {
-  form: InterfaceDesigner, page: InterfaceDesigner, dashboard: InterfaceDesigner,
+  form: InterfaceDesigner, page: InterfaceDesigner, dashboard: InterfaceDesigner, component: InterfaceDesigner,
   datamodel: DataModeler, report: ReportDesigner, spreadsheet: SpreadsheetEditor, api: ApiDesigner,
-  map: MapDesigner, scene: SceneDesigner, ioconfig: IoConfigEditor, cpsconfig: CpsProgramEditor, testsuite: TestSuiteEditor, app: AppDesigner
+  map: MapDesigner, scene: SceneDesigner, ioconfig: IoConfigEditor, cpsconfig: CpsProgramEditor, testsuite: TestSuiteEditor, app: AppDesigner, decision: DecisionDesigner, plugin: PluginDesigner
 };
 
 function ResourceHost({ id, active }: { id: number; tab: Tab; active: boolean }) {
@@ -337,6 +340,7 @@ function StudioHome({ studio, active }: { studio: string; active: boolean }) {
       {studio === 'hardware' ? <HardwareStudio /> : null}
       {studio === 'models' ? <ModelsStudio /> : null}
       {studio === 'database' ? <div className="studio-extra"><Btn icon="table" onClick={() => ws.open('data', 'all', 'Business Data', 'table')}>Browse business data (BizDB app_ tables)</Btn></div> : null}
+      {studio === 'database' ? <DataSources /> : null}
       {kinds.length ? (
         <div className="panel">
           <header><b>{kinds.map((k) => kindInfo(k).plural).join(', ')}</b><span className="grow" /><small>{items.length} item(s)</small></header>

@@ -12,6 +12,7 @@ const apps = require('../resources/apps');
 const appdata = require('../resources/appdata');
 const rules = require('../resources/rules');
 const visuals = require('../resources/visuals');
+const components = require('../resources/components');
 const { wrap, badRequest, notFound, HttpError } = require('../core/errors');
 
 const r = express.Router();
@@ -29,6 +30,15 @@ async function openApp(code, user) {
 // give nothing, and views (read-only by nature) are never changed.
 async function userRights(content, user) {
   const right = apps.rights(content, (p) => auth.can(user, p));
+  // A document's lines come with it: reading a document reads its lines; creating or editing it changes its lines.
+  const model = await rules.load();
+  right.read.slice().forEach((t) => {
+    const e = model.get(appdata.PREFIX + t);
+    ((e && e.children) || []).forEach((ch) => {
+      if (right.read.indexOf(ch.table) < 0) right.read.push(ch.table);
+      if (right.create.indexOf(t) >= 0 || right.edit.indexOf(t) >= 0) ['create', 'edit', 'delete'].forEach((k) => { if (right[k].indexOf(ch.table) < 0) right[k].push(ch.table); });
+    });
+  });
   const all = Array.from(new Set(right.create.concat(right.edit, right.delete)));
   if (all.length) {
     const views = new Set((await db.query("SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'VIEW' AND TABLE_NAME IN (?)",
@@ -101,13 +111,25 @@ r.get('/apps/:code', wrap(async (req, res) => {
       if (s.type === 'predict') o.modelMeta = await modelMeta(s.model);
       if (s.type === 'table') {
         const t = await appdata.describe(s.table);
-        o.meta = { view: !!t.view, columns: t.columns.map((c) => ({ name: c.name, type: c.type, columnType: c.columnType, label: c.label, nullable: c.nullable, primary: c.primary, autoIncrement: c.autoIncrement, default: c.default })),
+        o.meta = { view: !!t.view, columns: t.columns.map((c) => ({ name: c.name, type: c.type, columnType: c.columnType, label: c.label, nullable: c.nullable, primary: c.primary, autoIncrement: c.autoIncrement, default: c.default, semantic: c.semantic })),
           primaryKey: t.primaryKey, foreignKeys: t.foreignKeys, behaviour: rules.publicView(await rules.of(appdata.PREFIX + t.name), (p) => auth.can(req.user, p)) };
+        // The document's lines tables, edited inside the document's form.
+        const ent = await rules.of(appdata.PREFIX + t.name);
+        const kids = (ent && ent.children) || [];
+        if (kids.length) {
+          o.meta.lines = [];
+          for (const ch of kids) {
+            const ct = await appdata.describe(ch.table);
+            o.meta.lines.push({ table: ch.table, column: ch.column, label: ch.label || ct.label || ch.table, meta: { view: false,
+              columns: ct.columns.map((c) => ({ name: c.name, type: c.type, columnType: c.columnType, label: c.label, nullable: c.nullable, primary: c.primary, autoIncrement: c.autoIncrement, default: c.default, semantic: c.semantic })),
+              primaryKey: ct.primaryKey, foreignKeys: ct.foreignKeys, behaviour: rules.publicView(await rules.of(appdata.PREFIX + ch.table), (p) => auth.can(req.user, p)) } });
+          }
+        }
       } else if (s.type === 'form' || ['dashboard', 'report', 'map', 'spreadsheet', 'scene'].indexOf(s.type) >= 0) {
         const kind = s.type === 'form' ? 'form' : s.type;
         const res0 = await db.one('SELECT code, name, content, version FROM business_resources WHERE kind = ? AND code = ?', [kind, s.type === 'form' ? s.form : s.resource]);
         if (!res0) throw new Error(kind + ' ' + (s.form || s.resource) + ' not found');
-        o.resource = { code: res0.code, name: res0.name, version: res0.version, content: db.parse(res0.content, {}) };
+        o.resource = { code: res0.code, name: res0.name, version: res0.version, content: await components.attach(db.parse(res0.content, {})) };
       }
       if (s.type === 'activity' || (s.type === 'form' && o.resource && o.resource.content.submit && o.resource.content.submit.activity)) {
         const code = s.type === 'activity' ? s.activity : o.resource.content.submit.activity;
@@ -164,7 +186,7 @@ r.get('/apps/:code/data/:table', wrap(async (req, res) => {
     const text = d.columns.filter((c) => ['varchar', 'char', 'text'].indexOf(c.type) >= 0).map((c) => c.name).slice(0, 10);
     if (text.length) filters.push({ or: text.map((c) => ({ column: c, op: 'like', value: '%' + String(req.query.q).slice(0, 100) + '%' })) });
   }
-  res.json(await appdata.rows(table, { filters, orderBy: req.query.orderBy, desc: req.query.desc === '1', limit: req.query.limit, offset: req.query.offset }));
+  res.json(await appdata.rows(table, { rowUser: req.user.username, filters, orderBy: req.query.orderBy, desc: req.query.desc === '1', limit: req.query.limit, offset: req.query.offset }));
 }));
 
 // Columns of a table the user may read here (for the views users make themselves).
@@ -178,12 +200,24 @@ r.get('/apps/:code/data/:table/columns', wrap(async (req, res) => {
 r.post('/apps/:code/query', wrap(async (req, res) => {
   const spec = req.body || {};
   await tableFor(req, 'read', spec.table);
-  res.json(await appdata.query(spec));
+  res.json(await appdata.query(spec, { rowUser: req.user.username }));
+}));
+
+// A report of the application as an Excel (.xlsx) or CSV file: the same read check as /query, the user's row access.
+r.post('/apps/:code/reports/export', wrap(async (req, res) => {
+  const b = req.body || {};
+  const content = b.content && typeof b.content === 'object' ? b.content : null;
+  if (!content || !content.source || !content.source.table) throw badRequest('The report has no data source table');
+  await tableFor(req, 'read', content.source.table);
+  const format = b.format === 'csv' ? 'csv' : 'xlsx';
+  const out = await require('../reports/report').exportReport(content, String(b.title || ''), b.params || {}, format, req.user.username);
+  await audit.record(req, 'report.export', { resourceType: 'report', resourceId: String(content.title || b.title || '').slice(0, 100), details: { app: req.params.code, format, rows: out.rows } });
+  res.json({ name: out.name, mime: out.mime, size: out.data.length, rows: out.rows, more: out.more, base64: out.data.toString('base64') });
 }));
 
 r.post('/apps/:code/data/:table', wrap(async (req, res) => {
   const { row, table } = await tableFor(req, 'create');
-  const out = await appdata.insert(table, (req.body || {}).values || {}, { actor: req.user.username });
+  const out = await appdata.insert(table, (req.body || {}).values || {}, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'app.data.insert', { resourceType: 'table', resourceId: table, details: { app: row.code, key: out.key } });
   res.status(201).json(out);
 }));
@@ -191,7 +225,7 @@ r.post('/apps/:code/data/:table', wrap(async (req, res) => {
 r.put('/apps/:code/data/:table', wrap(async (req, res) => {
   const { row, table } = await tableFor(req, 'edit');
   const b = req.body || {};
-  const out = await appdata.update(table, b.key, b.values || {}, { actor: req.user.username });
+  const out = await appdata.update(table, b.key, b.values || {}, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'app.data.update', { resourceType: 'table', resourceId: table, details: { app: row.code, key: b.key } });
   res.json(out);
 }));
@@ -199,9 +233,24 @@ r.put('/apps/:code/data/:table', wrap(async (req, res) => {
 r.delete('/apps/:code/data/:table', wrap(async (req, res) => {
   const { row, table } = await tableFor(req, 'delete');
   const b = req.body || {};
-  const out = await appdata.remove(table, b.key, { actor: req.user.username });
+  const out = await appdata.remove(table, b.key, { actor: req.user.username, rowUser: req.user.username });
   await audit.change(req, 'app.data.delete', { resourceType: 'table', resourceId: table, details: { app: row.code, key: b.key } });
   res.json(out);
+}));
+
+// A document and its lines saved together (all or nothing). body: { key?, values, lines: { <table>: { insert, update,
+// delete } } }. Needs create (new document) or edit on the document; its lines follow the document's rights.
+r.post('/apps/:code/doc/:table', wrap(async (req, res) => {
+  const b = req.body || {};
+  const { row, table, right } = await tableFor(req, b.key ? 'edit' : 'create');
+  const lines = b.lines && typeof b.lines === 'object' ? b.lines : {};
+  Object.keys(lines).forEach((t) => {
+    const need = [['insert', 'create'], ['update', 'edit'], ['delete', 'delete']].filter(([op]) => Array.isArray(lines[t][op]) && lines[t][op].length).map((x) => x[1]);
+    need.forEach((k) => { if (right[k].indexOf(t) < 0) throw new HttpError(403, 'Application ' + row.code + ' does not ' + k + ' ' + t); });
+  });
+  const out = await appdata.saveDocument(table, b.key || null, b.values || {}, lines, { actor: req.user.username, rowUser: req.user.username });
+  await audit.change(req, 'app.data.document', { resourceType: 'table', resourceId: table, details: { app: row.code, key: out.key, lines: Object.keys(lines) } });
+  res.status(b.key ? 200 : 201).json(out);
 }));
 
 // A state change through a transition the data model declares (needs the application's edit right on the table and,
@@ -210,9 +259,20 @@ r.post('/apps/:code/data/:table/transition', wrap(async (req, res) => {
   const { row, table } = await tableFor(req, 'edit');
   const b = req.body || {};
   if (!b.transition) throw badRequest('transition is required');
-  const out = await appdata.transition(table, b.key, String(b.transition), { actor: req.user.username, can: (p) => auth.can(req.user, p), note: b.note });
+  const out = await appdata.transition(table, b.key, String(b.transition), { actor: req.user.username, rowUser: req.user.username, can: (p) => auth.can(req.user, p), note: b.note });
   await audit.change(req, 'app.data.transition', { resourceType: 'table', resourceId: table, details: { app: row.code, key: out.key, transition: out.transition, from: out.from, to: out.to } });
   res.json(out);
+}));
+
+// Amend a cancelled document into a new draft with its lines: the application must create the table and its lines.
+r.post('/apps/:code/data/:table/amend', wrap(async (req, res) => {
+  const { row, table, right } = await tableFor(req, 'create');
+  const b = req.body || {};
+  const e = await rules.of(appdata.PREFIX + table);
+  ((e && e.children) || []).forEach((k) => { if (right.create.indexOf(k.table) < 0) throw new HttpError(403, 'Application ' + row.code + ' does not create ' + k.table); });
+  const out = await appdata.amend(table, b.key, { actor: req.user.username, rowUser: req.user.username, can: (p) => auth.can(req.user, p) });
+  await audit.change(req, 'app.data.amend', { resourceType: 'table', resourceId: table, details: { app: row.code, key: out.key, from: out.from } });
+  res.status(201).json(out);
 }));
 
 r.get('/apps/:code/data/:table/history', wrap(async (req, res) => {
@@ -315,9 +375,17 @@ async function touchDevice(req, code, version, field) {
   const deviceId = String(q.deviceId || '');
   if (!DEVICE_RE.test(deviceId)) throw badRequest('deviceId must be 8-64 letters, digits, _ or -');
   const platform = PLATFORMS.indexOf(q.platform) >= 0 ? q.platform : 'web';
-  await db.query('INSERT INTO rt_devices (device_id, app_code, username, platform, runtime_version, app_version, ' + field + ') VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3)) ' +
+  // A revoked device is refused for every application and user; with device approval on, a new one waits.
+  const blocked = await db.one("SELECT status FROM rt_devices WHERE device_id = ? AND status IN ('revoked', 'pending') ORDER BY status = 'revoked' DESC LIMIT 1", [deviceId]);
+  if (blocked && blocked.status === 'revoked') throw new HttpError(403, 'This device was blocked by an administrator; its offline copy is removed', { code: 'DEVICE_REVOKED' });
+  const approval = !!require('../core/config').get().security.deviceApproval;
+  const known = await db.one("SELECT status FROM rt_devices WHERE device_id = ? AND status = 'active' LIMIT 1", [deviceId]);
+  const status = approval && !known ? 'pending' : 'active';
+  await db.query('INSERT INTO rt_devices (device_id, app_code, username, platform, status, runtime_version, app_version, ' + field + ') VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3)) ' +
     'ON DUPLICATE KEY UPDATE platform = VALUES(platform), runtime_version = VALUES(runtime_version), app_version = VALUES(app_version), ' + field + ' = UTC_TIMESTAMP(3)',
-  [deviceId, code, req.user.username, platform, String(q.runtimeVersion || '').slice(0, 20) || null, version]);
+  [deviceId, code, req.user.username, platform, status, String(q.runtimeVersion || '').slice(0, 20) || null, version]);
+  const now = await db.one('SELECT status FROM rt_devices WHERE device_id = ? AND app_code = ? AND username = ?', [deviceId, code, req.user.username]);
+  if (now && now.status === 'pending') throw new HttpError(403, 'This device waits for an administrator to approve it (Administer › Devices & Sync)', { code: 'DEVICE_PENDING' });
   return deviceId;
 }
 
@@ -336,9 +404,9 @@ r.get('/apps/:code/sync/snapshot', wrap(async (req, res) => {
   const add = async (name, filters, lookup) => {
     if (tables[name]) return;
     const d = await appdata.describe(name);
-    const out = await appdata.rows(name, { filters: filters || [], limit: appdata.MAX_ROWS });
+    const out = await appdata.rows(name, { rowUser: req.user.username, filters: filters || [], limit: appdata.MAX_ROWS });
     tables[name] = {
-      columns: d.columns.map((c) => ({ name: c.name, type: c.type, columnType: c.columnType, nullable: c.nullable, primary: c.primary, autoIncrement: c.autoIncrement, default: c.default, label: c.label })),
+      columns: d.columns.map((c) => ({ name: c.name, type: c.type, columnType: c.columnType, nullable: c.nullable, primary: c.primary, autoIncrement: c.autoIncrement, default: c.default, label: c.label, semantic: c.semantic })),
       primaryKey: d.primaryKey, foreignKeys: d.foreignKeys, rows: out.items, complete: out.total <= out.items.length, lookup: !!lookup,
       behaviour: rules.publicView(await rules.of(appdata.PREFIX + d.name), (p) => auth.can(req.user, p)),
       create: right.create.indexOf(name) >= 0, edit: right.edit.indexOf(name) >= 0, delete: right.delete.indexOf(name) >= 0
@@ -382,42 +450,63 @@ function same(a, b) {
   return isFinite(nx) && isFinite(ny) && nx === ny;
 }
 
-async function currentRow(table, d, key) {
+async function currentRow(table, d, key, username) {
   const k = key && typeof key === 'object' ? key : { [d.primaryKey[0]]: key };
   const filters = d.primaryKey.map((c) => ({ column: c, value: k[c] }));
   if (filters.some((f) => f.value === undefined || f.value === null || f.value === '')) throw badRequest('The change needs the full key of the row');
-  return (await appdata.rows(table, { filters, limit: 1 })).items[0] || null;
+  return (await appdata.rows(table, { rowUser: username, filters, limit: 1 })).items[0] || null;
 }
 
-async function applyChange(ch, right, user) {
+// The conflict policy of a table: its own, else the application's, else ask.
+function conflictPolicy(off, table) {
+  const t = (Array.isArray(off.tables) ? off.tables : []).find((x) => x && x.table === table);
+  return (t && t.conflict) || off.conflict || 'ask';
+}
+
+async function applyChange(ch, right, user, off) {
   const op = ch.op;
   const need = { insert: 'create', update: 'edit', delete: 'delete' }[op];
   if (!need) return { status: 'rejected', error: 'op must be insert, update or delete' };
   const table = String(ch.table || '');
   if (right[need].indexOf(table) < 0) return { status: 'rejected', error: 'The application does not ' + need + ' ' + table };
   const d = await appdata.describe(table);
-  const opts = { actor: user.username };
+  const opts = { actor: user.username, rowUser: user.username };
   if (op === 'insert') {
     const out = await appdata.insert(table, ch.values || {}, opts);
-    return { status: 'applied', key: out.key, row: await currentRow(table, d, out.key) };
+    return { status: 'applied', key: out.key, row: await currentRow(table, d, out.key, user.username) };
   }
-  const cur = await currentRow(table, d, ch.key);
+  const cur = await currentRow(table, d, ch.key, user.username);
   if (!cur) return op === 'delete' ? { status: 'applied', key: ch.key, row: null } : { status: 'conflict', reason: 'The row was deleted on the server', key: ch.key, row: null };
   const base = ch.base && typeof ch.base === 'object' ? ch.base : null;
   if (base) {
     const values = ch.values || {};
     const cols = op === 'update' ? Object.keys(values) : Object.keys(base);
     const changed = cols.filter((c) => c in base && !same(cur[c], base[c]) && !(op === 'update' && same(cur[c], values[c])));
-    if (changed.length) return { status: 'conflict', reason: 'Changed on the server meanwhile: ' + changed.join(', '), columns: changed, key: ch.key, row: cur };
+    if (changed.length) {
+      const policy = conflictPolicy(off || {}, table);
+      const reason = 'Changed on the server meanwhile: ' + changed.join(', ');
+      if (policy === 'server') return { status: 'applied', resolved: 'server', reason, columns: changed, key: ch.key, row: cur };
+      if (policy === 'merge' && op === 'update') {
+        const kept = {};
+        Object.keys(values).forEach((c) => { if (changed.indexOf(c) < 0) kept[c] = values[c]; });
+        if (Object.keys(kept).length) await appdata.update(table, ch.key, kept, opts);
+        return { status: 'applied', resolved: 'merge', reason, columns: changed, key: ch.key, row: await currentRow(table, d, ch.key, user.username) };
+      }
+      if (policy === 'merge' && op === 'delete') return { status: 'applied', resolved: 'server', reason, columns: changed, key: ch.key, row: cur };
+      if (policy !== 'device') return { status: 'conflict', reason, columns: changed, key: ch.key, row: cur };
+      // device: the change is applied over the server's values (below).
+      ch = Object.assign({}, ch, { resolved: 'device' });
+    }
   }
-  if (op === 'delete') { await appdata.remove(table, ch.key, opts); return { status: 'applied', key: ch.key, row: null }; }
+  const resolved = ch.resolved ? { resolved: ch.resolved } : {};
+  if (op === 'delete') { await appdata.remove(table, ch.key, opts); return Object.assign({ status: 'applied', key: ch.key, row: null }, resolved); }
   await appdata.update(table, ch.key, ch.values || {}, opts);
-  return { status: 'applied', key: ch.key, row: await currentRow(table, d, ch.key) };
+  return Object.assign({ status: 'applied', key: ch.key, row: await currentRow(table, d, ch.key, user.username) }, resolved);
 }
 
 r.post('/apps/:code/sync/push', wrap(async (req, res) => {
   const { row, content } = await openApp(req.params.code, req.user);
-  offlineOf(row, content);
+  const off = offlineOf(row, content);
   const right = await userRights(content, req.user);
   const changes = Array.isArray((req.body || {}).changes) ? req.body.changes : null;
   if (!changes) throw badRequest('changes must be a list');
@@ -431,7 +520,7 @@ r.post('/apps/:code/sync/push', wrap(async (req, res) => {
     const seen = await db.one('SELECT result FROM rt_sync_changes WHERE change_id = ?', [id]);
     if (seen) { results.push(Object.assign(db.parse(seen.result, {}), { id, repeated: true })); continue; }
     let out;
-    try { out = await applyChange(ch, right, req.user); } catch (e) { out = { status: 'rejected', error: e.message }; }
+    try { out = await applyChange(ch, right, req.user, off); } catch (e) { out = { status: 'rejected', error: e.message }; }
     out = Object.assign({ id }, out);
     count[out.status]++;
     // A conflict is not stored: the device may resend the change after the user decided (with the server row as new base).
@@ -452,7 +541,19 @@ r.get('/app-devices', auth.requirePerm('monitoring.view'), wrap(async (req, res)
   const where = req.query.app ? ' WHERE app_code = ?' : '';
   const rows = await db.query('SELECT * FROM rt_devices' + where + ' ORDER BY GREATEST(COALESCE(last_push_at, 0), COALESCE(last_snapshot_at, 0)) DESC LIMIT 1000', req.query.app ? [String(req.query.app)] : []);
   res.json({ items: rows.map((x) => ({ deviceId: x.device_id, app: x.app_code, username: x.username, platform: x.platform, runtimeVersion: x.runtime_version, appVersion: x.app_version,
-    lastSnapshotAt: x.last_snapshot_at, lastPushAt: x.last_push_at, applied: x.changes_applied, conflicts: x.changes_conflict, rejected: x.changes_rejected, firstSeenAt: x.created_at })) });
+    lastSnapshotAt: x.last_snapshot_at, lastPushAt: x.last_push_at, applied: x.changes_applied, conflicts: x.changes_conflict, rejected: x.changes_rejected, firstSeenAt: x.created_at,
+    status: x.status, statusBy: x.status_by, statusAt: x.status_at })), approval: !!require('../core/config').get().security.deviceApproval });
+}));
+
+// Approve a waiting device, revoke one (refused at its next sync, which removes its offline copy) or let it back.
+r.post('/app-devices/:deviceId/:action(approve|revoke|restore)', auth.requirePerm('users.manage'), wrap(async (req, res) => {
+  const id = String(req.params.deviceId);
+  if (!DEVICE_RE.test(id)) throw badRequest('Not a device id');
+  const to = req.params.action === 'revoke' ? 'revoked' : 'active';
+  const out = await db.query('UPDATE rt_devices SET status = ?, status_by = ?, status_at = UTC_TIMESTAMP(3) WHERE device_id = ?', [to, req.user.username, id]);
+  if (!out.affectedRows) throw notFound('Device ' + id + ' is not registered');
+  await audit.change(req, 'app.device.' + req.params.action, { resourceType: 'device', resourceId: id, details: { rows: out.affectedRows } });
+  res.json({ deviceId: id, status: to, rows: out.affectedRows });
 }));
 
 // Offline changes received from devices (newest first), for the administrator: what was applied, what conflicted

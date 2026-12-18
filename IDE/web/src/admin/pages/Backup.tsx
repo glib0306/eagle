@@ -7,8 +7,9 @@ import { useSession, useTopic } from '../store';
 import { AreaChart, Badge, Btn, ConfirmDialog, Empty, ErrorBox, fmtBytes, fmtTime, FormDialog, InfoRows, Kpis, label, Legend, Loading, Modal, NoAccess, PageHead, Panel, Select, SideMenu, Toggle, useAction, useLoad } from '@shared/ui';
 import ScheduleBuilder, { describeSchedule } from '../../lib/ScheduleBuilder';
 
-interface BackupRow { id: number; fileName: string; sizeBytes: number; sha256: string | null; status: string; trigger: string; createdBy: string | null; error: string | null; startedAt: string; finishedAt: string | null; available: boolean }
-interface BackupList { items: BackupRow[]; running: boolean; schedule: { enabled: boolean; schedule: string; keep: number }; nextRun: string | null; directory: string; disk: { drive: string; total: number; free: number; usedPct: number } | null }
+interface Recovery { id: number; kind: string; fileName: string; applied: string[]; status: string; details: any; error: string | null; username: string | null; startedAt: string; durationMs: number | null }
+interface BackupRow { id: number; fileName: string; sizeBytes: number; sha256: string | null; status: string; trigger: string; createdBy: string | null; error: string | null; startedAt: string; finishedAt: string | null; available: boolean; kind?: string; encrypted?: boolean; baseId?: number | null; parentId?: number | null; changed?: { tables: number; dropped: number } | null }
+interface BackupList { items: BackupRow[]; running: boolean; schedule: { enabled: boolean; schedule: string; keep: number; incrementalSchedule?: string; encrypt?: boolean }; encryption?: { encrypt: boolean; passphrase: boolean; passphraseSetAt: string | null }; nextRun: string | null; directory: string; disk: { drive: string; total: number; free: number; usedPct: number } | null }
 
 const SCHEDULES = [
   { value: '0 2 * * *', label: 'Every day at 02:00' },
@@ -40,6 +41,7 @@ export default function Backup() {
   const [days, setDays] = useState(7);
   const [dlg, setDlg] = useState<React.ReactNode>(null);
   const list = useLoad(() => get<BackupList>('/backups'), []);
+  const recov = useLoad(() => get<{ items: Recovery[] }>('/backup-recoveries?limit=50').then((r) => r.items).catch(() => [] as Recovery[]), []);
   const logs = useLoad(() => (s.can('audit.view') ? get<{ items: AuditRow[] }>('/logs/audit?resourceType=backup&limit=200').then((r) => r.items) : Promise.resolve([] as AuditRow[])), []);
   useTopic('audit', (a) => { if (a && /^backup\./.test(String(a.action || ''))) { list.reload(); logs.reload(); } }, []);
   if (!s.can('settings.view')) return <div className="page"><NoAccess perm="settings.view" /></div>;
@@ -59,6 +61,36 @@ export default function Backup() {
 
   const reload = () => { list.reload(); logs.reload(); };
   const backupNow = () => run('Backup', () => post<any>('/backups'), 'Backup created').then((r) => { if (r) reload(); });
+  const backupChanges = () => run('Backup changes', () => post<any>('/backups', { kind: 'incremental' })).then((r) => {
+    if (!r) return;
+    if (r.unchanged) s.toast('Nothing changed since the last backup; no incremental backup was needed', 'info');
+    else s.toast(r.kind === 'incremental' ? 'Incremental backup created' : 'Full backup created (there was none to continue)', 'success');
+    reload();
+  });
+  const setPassphrase = (remove: boolean) => setDlg(
+    <FormDialog title={remove ? 'Remove Backup Passphrase' : 'Backup Passphrase'} icon="key" onClose={() => setDlg(null)} submitLabel={remove ? 'Remove' : 'Set Passphrase'}
+      intro={<div className="note-box" style={{ marginBottom: 12 }}>{remove ? 'Later encrypted backups use this installation\'s own key and open only on this computer. Backups already made with the passphrase still need it.' : 'Later encrypted backups use a key from this passphrase, so they also open on another Eagle Engine with the same passphrase. Keep it safe: without it those backups cannot be restored.'}</div>}
+      fields={remove ? [{ key: 'password', label: 'Your password', type: 'password', required: true }] : [
+        { key: 'passphrase', label: 'Passphrase', type: 'password', required: true, hint: 'At least 12 characters' },
+        { key: 'repeat', label: 'Repeat passphrase', type: 'password', required: true },
+        { key: 'password', label: 'Your password', type: 'password', required: true }
+      ]}
+      onSubmit={async (v) => {
+        if (!remove && v.passphrase !== v.repeat) throw new Error('The passphrases do not match');
+        await put('/backups/passphrase', { passphrase: remove ? '' : v.passphrase, password: v.password });
+        s.toast(remove ? 'Backup passphrase removed' : 'Backup passphrase set', 'success'); list.reload(); logs.reload();
+      }} />);
+  // Restores the backup (and those it builds on) into a scratch database and compares every table; BizDB is not touched.
+  const testRestore = (b: BackupRow) => run('Test restore', () => post<{ ok: boolean; checked: number; rows: number; missing: string[]; mismatched: string[]; durationMs: number }>('/backups/' + encodeURIComponent(b.fileName) + '/test-restore')).then((r) => {
+    if (!r) return;
+    if (r.ok) s.toast(b.fileName + ': test restore passed (' + r.checked + ' tables, ' + r.rows + ' rows checked)', 'success');
+    else s.toast(b.fileName + ': restored data differs (' + r.missing.concat(r.mismatched).slice(0, 5).join(', ') + ')', 'error');
+    recov.reload(); logs.reload();
+  });
+  const restoreSettings = (b: BackupRow) => setDlg(
+    <ConfirmDialog title="Restore Settings" confirmLabel="Restore Settings" onClose={() => setDlg(null)}
+      message={<>The settings of Eagle Engine saved with <b>{b.fileName}</b> replace the current ones. Database, folders and network settings stay as they are; the data is not changed.</>}
+      onConfirm={async () => { const r = await post<{ sections: string[]; restartRequired: boolean }>('/backups/' + encodeURIComponent(b.fileName) + '/restore-settings'); s.toast('Settings restored' + (r.restartRequired ? ': restart Eagle Engine' : ''), 'success'); logs.reload(); }} />);
   const verify = (b: BackupRow) => run('Verify', () => post<{ ok: boolean; error?: string; sha256?: string }>('/backups/' + encodeURIComponent(b.fileName) + '/verify')).then((r) => {
     if (!r) return;
     if (r.ok) s.toast(b.fileName + ': checksum verified', 'success'); else s.toast(b.fileName + ': ' + (r.error || 'checksum does not match, the file is damaged'), 'error');
@@ -72,13 +104,16 @@ export default function Backup() {
       message={<>BizDB is replaced by the backup <b>{b.fileName}</b> from {fmtTime(b.finishedAt)}. Eagle Engine first makes a safety backup of the current data, keeps the audit trail, and then restarts so every module reloads. Sessions continue after the restart.</>}
       onConfirm={async () => { const r = await post<any>('/backups/' + encodeURIComponent(b.fileName) + '/restore', { confirm: b.fileName }); s.toast(r.message || 'Restore completed', 'success'); setTimeout(reload, 4000); }} />);
   const editSchedule = () => d && setDlg(
-    <FormDialog title="Backup Schedule" icon="calendar" onClose={() => setDlg(null)} initial={{ enabled: d.schedule.enabled, schedule: d.schedule.schedule, keep: d.schedule.keep }}
+    <FormDialog title="Backup Schedule" icon="calendar" onClose={() => setDlg(null)} initial={{ enabled: d.schedule.enabled, schedule: d.schedule.schedule, keep: d.schedule.keep, incremental: !!d.schedule.incrementalSchedule, incrementalSchedule: d.schedule.incrementalSchedule || '0 */4 * * *', encrypt: !!d.schedule.encrypt }}
       fields={[
         { key: 'enabled', label: 'Scheduled backups', type: 'checkbox' },
         { key: 'schedule', label: 'Run', wide: true, render: (x, set) => <ScheduleBuilder value={x || ''} onValue={set} allowSeconds={false} /> },
-        { key: 'keep', label: 'Backups to keep', type: 'number', min: 1, max: 1000, hint: 'Older completed backups are deleted after each new backup' }
+        { key: 'incremental', label: 'Incremental backups in between', type: 'checkbox' },
+        { key: 'incrementalSchedule', label: 'Run incremental', wide: true, render: (x, set) => <ScheduleBuilder value={x || ''} onValue={set} allowSeconds={false} /> },
+        { key: 'encrypt', label: 'Encrypt backup files (AES-256-GCM)', type: 'checkbox' },
+        { key: 'keep', label: 'Full backups to keep', type: 'number', min: 1, max: 1000, hint: 'Older full backups and their incremental backups are deleted after each new backup' }
       ]}
-      onSubmit={async (v) => { await put('/settings', { backup: { enabled: !!v.enabled, schedule: String(v.schedule || '').trim(), keep: Number(v.keep) } }); s.toast('Backup schedule saved', 'success'); list.reload(); }} />);
+      onSubmit={async (v) => { await put('/settings', { backup: { enabled: !!v.enabled, schedule: String(v.schedule || '').trim(), keep: Number(v.keep), incrementalSchedule: v.incremental ? String(v.incrementalSchedule || '').trim() : '', encrypt: !!v.encrypt } }); s.toast('Backup schedule saved', 'success'); list.reload(); }} />);
 
   const recent = done.filter((b) => b.finishedAt && Date.now() - new Date(b.finishedAt).getTime() <= days * 86400e3).slice().reverse();
   const disk = d ? d.disk : null;
@@ -89,7 +124,7 @@ export default function Backup() {
       <thead><tr><th>Time</th><th>Type</th><th>{full ? 'File' : 'Trigger'}</th><th className="num">Size</th><th>Status</th>{full ? <th>By</th> : null}{full ? <th /> : null}</tr></thead>
       <tbody>{rows.map((b) => (
         <tr key={b.id}>
-          <td>{fmtTime(b.finishedAt || b.startedAt)}</td><td>Full (compressed)</td>
+          <td>{fmtTime(b.finishedAt || b.startedAt)}</td><td>{b.kind === 'incremental' ? <span title={b.changed ? b.changed.tables + ' changed table(s)' + (b.changed.dropped ? ', ' + b.changed.dropped + ' dropped' : '') : ''}>Incremental{b.changed ? ' (' + b.changed.tables + ')' : ''}</span> : 'Full'}{b.encrypted ? <span className="dim small" title="Encrypted (AES-256-GCM)"> <Icon name="lock" size={12} /> encrypted</span> : null}</td>
           <td className={full ? 'mono small' : ''}>{full ? b.fileName : label(b.trigger)}</td>
           <td className="num">{b.status === 'completed' ? fmtBytes(b.sizeBytes) : '-'}</td>
           <td><Badge status={b.status === 'completed' ? 'success' : b.status} />{b.status === 'completed' && !b.available ? <span className="dim small"> (file removed)</span> : null}{b.error ? <span className="c-red small" title={b.error}> {b.error.slice(0, 40)}</span> : null}</td>
@@ -97,6 +132,8 @@ export default function Backup() {
           {full ? <td className="row gap">
             <Btn small icon="shield" title="Verify checksum" disabled={!canManage || !b.available} busy={busy === 'Verify'} onClick={() => verify(b)} />
             <Btn small icon="download" title="Download" disabled={!canManage || !b.available} onClick={() => download(b)} />
+            <Btn small icon="check" title="Test restore into a scratch database" disabled={!canManage || !b.available || b.status !== 'completed'} busy={busy === 'Test restore'} onClick={() => testRestore(b)} />
+            <Btn small icon="gear" title="Restore the settings saved with this backup" disabled={!canSettings || !b.available || b.status !== 'completed'} onClick={() => restoreSettings(b)} />
             <Btn small icon="refresh" title="Restore" kind="danger" disabled={!canRestore || !b.available || b.status !== 'completed'} onClick={() => restore(b)} />
           </td> : null}
         </tr>
@@ -141,7 +178,9 @@ export default function Backup() {
         ['Cron expression', <span className="mono">{d.schedule.schedule}</span>],
         ['Next backup', d.nextRun ? fmtTime(d.nextRun) : 'Not scheduled'],
         ['Backups kept', d.schedule.keep],
-        ['Method', 'mysqldump --single-transaction (consistent InnoDB snapshot), gzip, SHA-256 checksum']
+        ['Incremental backups', d.schedule.incrementalSchedule ? scheduleText(d.schedule.incrementalSchedule) : 'Off'],
+        ['Encryption', d.schedule.encrypt ? 'On (AES-256-GCM)' : 'Off'],
+        ['Method', 'mysqldump --single-transaction (consistent InnoDB snapshot), gzip, SHA-256 checksum; an incremental backup holds only the tables changed since the backup before it']
       ]} />
     </Panel>
   );
@@ -152,10 +191,29 @@ export default function Backup() {
     </div>
   );
   else if (sec === 'restore') body = (
+    <div className="col">
     <Panel title="Restore & Recovery" icon="refresh">
       <div className="note-box"><Icon name="info" size={16} /> Restoring replaces BizDB with the chosen backup. A safety backup of the current data is made first, the audit trail is kept, and Eagle Engine restarts. You must type the file name to confirm.</div>
       {!canRestore ? <NoAccess perm="backup.restore" /> : jobsTable(stored, true)}
     </Panel>
+    <Panel title="Recovery History" icon="history">
+      {!recov.data ? <Loading /> : recov.data.length === 0 ? <Empty icon="history">No restore or test restore yet. Test a backup with ✓ to know it can be restored.</Empty> : (
+        <table className="table compact">
+          <thead><tr><th>Time</th><th>What</th><th>Backup</th><th>Result</th><th>By</th><th className="num">Duration</th></tr></thead>
+          <tbody>{recov.data.map((h) => (
+            <tr key={h.id}>
+              <td>{fmtTime(h.startedAt)}</td>
+              <td>{h.kind === 'test' ? 'Test restore' : 'Restore'}</td>
+              <td className="mono small">{h.fileName}{h.applied.length > 1 ? <span className="dim"> (+{h.applied.length - 1} earlier)</span> : null}</td>
+              <td><Badge status={h.status === 'completed' ? 'success' : h.status === 'running' ? 'running' : 'failed'} />{h.kind === 'test' && h.details && h.details.checked ? <span className="dim small"> {h.details.checked} tables, {h.details.rows} rows</span> : null}{h.error ? <span className="c-red small" title={h.error}> {h.error.slice(0, 60)}</span> : null}</td>
+              <td>{h.username || 'system'}</td>
+              <td className="num">{h.durationMs !== null ? (h.durationMs / 1000).toFixed(1) + ' s' : '-'}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </Panel>
+    </div>
   );
   else if (sec === 'protection') body = (
     <Panel title="Data Protection" icon="shield" actions={<Btn small icon="shield" disabled={!canManage || !stored.length} busy={busy === 'Verify all'} onClick={() => run('Verify all', async () => {
@@ -165,9 +223,15 @@ export default function Backup() {
         ['Integrity', 'Each backup stores the SHA-256 checksum of its file; Verify recalculates it from the file on disk and compares'],
         ['Last verification', lastVerify ? fmtTime(lastVerify.ts) + ' — ' + lastVerify.resourceId + ' (' + lastVerify.outcome + ')' : 'Not verified yet'],
         ['Restore safety', 'A safety backup is created before every restore; a damaged backup is refused'],
+        ['Encryption', d.encryption && d.encryption.encrypt ? 'New backups are encrypted (AES-256-GCM)' : 'Off: new backups are not encrypted'],
+        ['Backup key', d.encryption && d.encryption.passphrase ? 'Backup passphrase, set ' + fmtTime(d.encryption.passphraseSetAt) : 'This installation\'s own key (encrypted backups open only here)'],
         ['Access', 'Creating, verifying and downloading need backup.manage; restoring needs backup.restore'],
         ['Audit', 'Every backup action is recorded in the audit history']
       ]} />
+      <div className="row gap mt">
+        <Btn icon="key" disabled={!canManage} onClick={() => setPassphrase(false)}>{d.encryption && d.encryption.passphrase ? 'Change Passphrase' : 'Set Passphrase'}</Btn>
+        {d.encryption && d.encryption.passphrase ? <Btn icon="trash" disabled={!canManage} onClick={() => setPassphrase(true)}>Remove Passphrase</Btn> : null}
+      </div>
     </Panel>
   );
   else if (sec === 'retention') body = (
@@ -197,6 +261,7 @@ export default function Backup() {
     <div className="page">
       <PageHead icon="db" title="Backup & Recovery" subtitle="Data Backup, Restore, Protection and Disaster Recovery Management">
         <Btn kind="primary" icon="db" disabled={!canManage || !!(d && d.running)} busy={busy === 'Backup'} onClick={backupNow}>Backup Now</Btn>
+        <Btn icon="db" disabled={!canManage || !!(d && d.running)} busy={busy === 'Backup changes'} onClick={backupChanges}>Back Up Changes</Btn>
         <Btn icon="refresh" disabled={!canRestore} onClick={() => setSec('restore')}>Restore</Btn>
         <Btn icon="calendar" disabled={!canSettings} onClick={editSchedule}>Schedule</Btn>
         <Btn icon="gear" onClick={() => setSec('retention')}>Settings</Btn>

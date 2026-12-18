@@ -46,7 +46,7 @@ r.post('/iso/reviews/:kind', wrap(async (req, res, next) => {
   if (req.params.kind !== 'access-review' && !note) throw badRequest('Describe the scope, findings and decisions');
   const details = { note };
   if (req.params.kind === 'access-review') {
-    const users = await db.query('SELECT u.username, u.is_active AS active, GROUP_CONCAT(r.code ORDER BY r.code) AS roles FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.id = ur.role_id GROUP BY u.id ORDER BY u.username');
+    const users = await db.query('SELECT u.username, u.is_active AS active, GROUP_CONCAT(DISTINCT r.code ORDER BY r.code) AS roles FROM users u LEFT JOIN ' + require('../security/roles-sql').EFFECTIVE_ROLES + ' ur ON ur.user_id = u.id LEFT JOIN roles r ON r.id = ur.role_id GROUP BY u.id ORDER BY u.username');
     details.users = users.map((u) => ({ username: u.username, active: !!u.active, roles: u.roles ? u.roles.split(',') : [] }));
   }
   await audit.record(req, k[0], { resourceType: 'iso', details });

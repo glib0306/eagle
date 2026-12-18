@@ -6,6 +6,7 @@ import { Icon } from '@shared/icons';
 import { useSession } from '../store';
 import { Badge, Btn, ConfirmDialog, Empty, ErrorBox, FieldDef, fmtDate, fmtTime, FormDialog, InfoRows, Kpis, label, ListPanel, Loading, PageHead, Panel, parseCsv, saveText, Tabs, toCsv, Toggle, useAction, useLoad } from '@shared/ui';
 import { actionLabel, consumeArg } from './Dashboard';
+import RowAccess from './RowAccess';
 
 const EMPLOYMENT = ['full-time', 'part-time', 'contract', 'temporary', 'intern'];
 const CSV_COLS = ['employeeNo', 'name', 'department', 'position', 'username', 'employmentType', 'hireDate', 'phone', 'email', 'status', 'notes'];
@@ -124,7 +125,7 @@ export default function UsersPage() {
         )}
         {mode === 'users' && !user ? <Panel><Empty>{users.loading ? 'Loading...' : 'No users.'}</Empty></Panel> : mode === 'personnel' && !person ? <Panel><Empty icon="idcard">{!ent ? 'Register an enterprise to record personnel.' : 'No personnel records yet. Use Add Personnel or Import.'}</Empty></Panel> : (
           <div className="col">
-            <Tabs value={tab} onChange={setTab} tabs={[{ id: 'info', label: 'User Information', icon: 'user' }, { id: 'profile', label: 'Personnel Profile', icon: 'idcard' }, { id: 'assign', label: 'Assignments', icon: 'layers' }, { id: 'access', label: 'Access & Roles', icon: 'shield' }, { id: 'activity', label: 'Activity', icon: 'history' }]} />
+            <Tabs value={tab} onChange={setTab} tabs={[{ id: 'info', label: 'User Information', icon: 'user' }, { id: 'profile', label: 'Personnel Profile', icon: 'idcard' }, { id: 'assign', label: 'Assignments', icon: 'layers' }, { id: 'access', label: 'Access & Roles', icon: 'shield' }, { id: 'rows', label: 'Row Access', icon: 'filter' }, { id: 'activity', label: 'Activity', icon: 'history' }]} />
             <Panel className="flush">
               <div className="hero">
                 <span className="avatar big">{initials(shownUser ? shownUser.displayName : person ? person.name : '?')}</span>
@@ -144,6 +145,7 @@ export default function UsersPage() {
                       <span>Login Type</span><select disabled value="password"><option value="password">Password</option></select>
                       <span>Password</span><div><Btn icon="key" disabled={!canUsers} onClick={() => changePassword(shownUser)}>Change Password</Btn>{shownUser.mustChangePassword ? <div className="dim small mt">Must be changed at next sign-in</div> : null}</div>
                       <span>Sign-in lock</span><div className="row gap">{shownUser.locked ? <><Badge status="locked" /><Btn small icon="lock" disabled={!canUsers} onClick={() => run('Unlock', async () => { await post('/users/' + shownUser.id + '/unlock'); await users.reload(); }, shownUser.username + ' unlocked')}>Unlock</Btn></> : <span className="dim">Not locked</span>}</div>
+                      <span>Two-step sign-in</span><div className="row gap">{shownUser.mfaEnabled ? <><Badge status="active">On</Badge><Btn small icon="x" disabled={!canUsers || shownUser.id === s.user.id} title={shownUser.id === s.user.id ? 'Change your own in File › My account' : undefined} onClick={() => window.confirm('Turn off two-step sign-in of ' + shownUser.username + '? Use it when the phone and the recovery codes are lost; the user sets it up again.') && run('Turn off two-step sign-in', async () => { await del('/users/' + shownUser.id + '/mfa'); await users.reload(); }, 'Two-step sign-in of ' + shownUser.username + ' turned off')}>Turn off</Btn></> : <span className="dim">Off · the user turns it on in My account</span>}</div>
                       <span>Last sign-in</span><span>{shownUser.lastLoginAt ? fmtTime(shownUser.lastLoginAt) + ' (' + (shownUser.lastLoginIp || '-') + ')' : 'Never'}{shownUser.online ? '  · online now' : ''}</span>
                     </div>
                   )}
@@ -162,6 +164,8 @@ export default function UsersPage() {
               </Panel>
             ) : tab === 'access' ? (
               <AccessRoles user={shownUser} roles={R} canEdit={canUsers} onSaved={users.reload} />
+            ) : tab === 'rows' ? (
+              <RowAccess user={shownUser} canEdit={canUsers} />
             ) : (
               <Activity username={shownUser ? shownUser.username : null} />
             )}
@@ -200,6 +204,7 @@ function AccessRoles({ user, roles, canEdit, onSaved }: { user: UserRow | null; 
     <div className="grid2" style={{ flex: 1 }}>
       <Panel title={'Assigned Roles (' + ids.length + ')'} icon="shield" actions={canEdit ? <Btn kind="primary" icon="save" disabled={!changed || self} busy={busy !== null} onClick={() => run('Assign roles', async () => { await put('/users/' + user.id, { displayName: user.displayName, email: user.email, roleIds: ids }); await onSaved(); }, 'Roles of ' + user.username + ' saved')}>Save Roles</Btn> : null}>
         {self ? <div className="note-box" style={{ marginBottom: 8 }}>You cannot change your own roles.</div> : null}
+        {user.groups && user.groups.length ? <div className="note-box user-groups-note" style={{ marginBottom: 8 }}>Also holds the roles of the user groups: {user.groups.map((g) => g.name).join(', ')} (Administer › User Groups).</div> : null}
         <div className="tree scroll">
           {roles.map((r) => (
             <label key={r.id} className="tree-row" style={{ cursor: canEdit && !self ? 'pointer' : 'default' }}>

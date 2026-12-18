@@ -58,7 +58,7 @@ export function Toasts() {
   const [items, setItems] = useState<{ id: number; text: string; kind: string }[]>([]);
   useEffect(() => {
     let n = 0;
-    toastFn = (text, kind) => { const id = ++n; setItems((x) => x.concat([{ id, text, kind: kind || 'ok' }]).slice(-4)); setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), kind === 'error' ? 6000 : 3000); };
+    toastFn = (text, kind) => { const id = ++n; setItems((x) => x.some((i) => i.text === text) ? x : x.concat([{ id, text, kind: kind || 'ok' }]).slice(-4)); setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), kind === 'error' ? 6000 : 3000); };
     return () => { toastFn = () => undefined; };
   }, []);
   return <div className="toasts">{items.map((t) => <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>)}</div>;
@@ -91,6 +91,16 @@ export function OutputView({ value }: { value: any }) {
     return <dl className="kv">{Object.keys(value).map((k) => <React.Fragment key={k}><dt>{k}</dt><dd>{typeof value[k] === 'object' && value[k] !== null ? <pre>{JSON.stringify(value[k], null, 2)}</pre> : fmtCell(value[k])}</dd></React.Fragment>)}</dl>;
   }
   return <pre>{JSON.stringify(value, null, 2)}</pre>;
+}
+
+// Saves a binary file given as base64 (e.g. an Excel workbook): through the exe shell, else as a browser download.
+export async function saveBase64(name: string, base64: string, mime: string) {
+  if (window.eagleShell && window.eagleShell.saveFile) { await window.eagleShell.saveFile(name, base64, true); return; }
+  const bin = atob(base64); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 // Saves text as a file: through the exe shell when there is one, else as a browser download.

@@ -602,9 +602,9 @@ function DeviceDialog({ device, groups, gateways, defaultGroup, onClose, onSaved
   const set = (k: string) => (v: string) => setF(Object.assign({}, f, { [k]: v }));
   const setC = (k: string, numeric?: boolean) => (v: string) => setCfg(Object.assign({}, cfg, { [k]: v === '' ? undefined : numeric ? Number(v) : v }));
   const protos = meta.data ? meta.data.items.filter((p: any) => p.available) : [];
-  const usesHost = ['modbus-tcp', 'mqtt', 'http', 'camera', 'opcua'].indexOf(f.protocol) >= 0 || (f.protocol === 'modbus-rtu' && rtuVia === 'gateway');
+  const usesHost = ['modbus-tcp', 'mqtt', 'http', 'camera', 'opcua', 'plc-s7'].indexOf(f.protocol) >= 0 || (f.protocol === 'modbus-rtu' && rtuVia === 'gateway');
   const usesSerial = f.protocol === 'serial' || (f.protocol === 'modbus-rtu' && rtuVia === 'serial');
-  const DEFAULT_PORT: Record<string, number> = { 'modbus-tcp': 502, 'modbus-rtu': 4001, mqtt: 1883, http: 80, camera: 80, opcua: 4840 };
+  const DEFAULT_PORT: Record<string, number> = { 'modbus-tcp': 502, 'modbus-rtu': 4001, mqtt: 1883, http: 80, camera: 80, opcua: 4840, 'plc-s7': 102 };
   return (
     <Modal title={device ? 'Edit device ' + device.code : 'Register device'} icon="chip" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn>
       <Btn kind="primary" busy={!!busy} onClick={() => run(device ? 'Update device' : 'Register device', async () => {
@@ -637,6 +637,7 @@ function DeviceDialog({ device, groups, gateways, defaultGroup, onClose, onSaved
           <Field label="Data bits / stop bits"><span className="row gap"><Select value={String(cfg.dataBits || 8)} onValue={setC('dataBits', true)} options={['7', '8']} /><Select value={String(cfg.stopBits || 1)} onValue={setC('stopBits', true)} options={['1', '2']} /></span></Field>
         </> : null}
         {f.protocol === 'serial' ? <>
+          <Field label="Data format" hint={SERIAL_FORMAT_HINT[cfg.format || 'values']}><Select value={cfg.format || 'values'} onValue={setC('format')} options={[{ value: 'values', label: 'Readings as NAME:value lines' }, { value: 'scale', label: 'Weighing scale' }, { value: 'nmea', label: 'GPS receiver (NMEA)' }, { value: 'scanner', label: 'RFID / barcode / QR scanner' }]} /></Field>
           <Field label="Poll command" hint="Sent before each read, e.g. READ\r\n (optional)"><Input value={cfg.pollCommand || ''} onValue={setC('pollCommand')} /></Field>
           <Field label="Write format" hint="Default {address}={value}\r\n"><Input value={cfg.writeFormat || ''} onValue={setC('writeFormat')} /></Field>
         </> : null}
@@ -652,6 +653,11 @@ function DeviceDialog({ device, groups, gateways, defaultGroup, onClose, onSaved
           <Field label="Password"><Input type="password" value={cfg.password || ''} onValue={setC('password')} /></Field>
           <Field label="HTTPS"><span className="row gap"><Toggle value={!!cfg.https} onValue={(v) => setCfg(Object.assign({}, cfg, { https: v || undefined }))} /><span className="small dim">{cfg.https ? 'TLS' : 'plain HTTP'}</span></span></Field>
         </> : null}
+        {f.protocol === 'plc-s7' ? <>
+          <Field label="Rack" hint="0 on S7-1200/1500 and most S7-300"><Input type="number" value={cfg.rack === undefined ? '0' : String(cfg.rack)} onValue={setC('rack', true)} /></Field>
+          <Field label="Slot" hint="1 on S7-1200/1500, 2 on S7-300"><Input type="number" value={cfg.slot === undefined ? '1' : String(cfg.slot)} onValue={setC('slot', true)} /></Field>
+          <div className="warn-box small wide"><Icon name="alert" size={14} /> S7 communication has no password or encryption. On S7-1200/1500 allow PUT/GET access in the CPU and use data blocks without optimized access. Use it on a separated plant network.</div>
+        </> : null}
         {f.protocol === 'opcua' ? <>
           <Field label="Endpoint path" hint={'opc.tcp://' + (f.host || 'host') + ':' + (f.port || 4840) + '/' + (cfg.path || '')}><Input value={cfg.path || ''} onValue={setC('path')} placeholder="(none)" /></Field>
           <div className="warn-box small wide"><Icon name="alert" size={14} /> OPC UA is used with SecurityPolicy None and anonymous sign-in: messages are not signed or encrypted. Use it on a separated plant network.</div>
@@ -666,12 +672,20 @@ function DeviceDialog({ device, groups, gateways, defaultGroup, onClose, onSaved
   );
 }
 
+const SERIAL_FORMAT_HINT: Record<string, string> = {
+  values: 'Channels are the names the device prints, such as TEMP',
+  scale: 'Channels WEIGHT and STABLE (0 while the scale is moving)',
+  nmea: 'Channels LAT, LON, ALT, SATS, FIX, SPEED (km/h), COURSE',
+  scanner: 'Every code is a device event and the business event device.scan; channels SCANS and LENGTH'
+};
+
 const ADDRESS_HINT: Record<string, string> = {
   'modbus-tcp': 'HR:n, IR:n, CO:n or DI:n', 'modbus-rtu': 'HR:n, IR:n, CO:n or DI:n',
   mqtt: 'state/topic, state/topic#json.key; outputs may add > command/topic (default <topic>/set)',
   http: '/path#json.key; outputs may add > PUT /path (default POST to the same path)',
   camera: 'online, bytes, latency or changed', serial: 'The name the device prints before the value, e.g. TEMP',
-  opcua: 'Node id: ns=2;s=Tank1.Level, ns=3;i=1001 or i=2258 (numeric and Boolean variables)'
+  opcua: 'Node id: ns=2;s=Tank1.Level, ns=3;i=1001 or i=2258 (numeric and Boolean variables)',
+  'plc-s7': 'DB1.DBD0 (4 bytes: float, int32), DB1.DBW4 (2 bytes), DB1.DBB8, DB1.DBX6.0 (bit); M, I (read-only) and Q areas: MW10, M0.1, IW64, Q0.0'
 };
 
 // OPC UA: walks the server's address space one level at a time; picking a variable fills in its node id.

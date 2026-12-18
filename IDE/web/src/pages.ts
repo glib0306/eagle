@@ -14,6 +14,7 @@ export const ADMIN_PAGES: AdminPage[] = [
   { id: 'organization', label: 'Organization & Departments', icon: 'sitemap', perm: 'enterprise.view', title: 'Organization & Departments', group: 'admin' },
   { id: 'users', label: 'Users & Personnel', icon: 'user', perm: 'users.view', title: 'Users & Personnel', group: 'admin' },
   { id: 'roles', label: 'Roles & Permissions', icon: 'users', perm: 'users.view', title: 'Roles & Permissions', group: 'admin' },
+  { id: 'groups', label: 'User Groups', icon: 'users', perm: 'users.view', title: 'User Groups', group: 'admin' },
   { id: 'business', label: 'Business Registration', icon: 'report', perm: 'business.view', title: 'Business Registration', group: 'admin' },
   { id: 'erp', label: 'ERP Settings', icon: 'gear', perm: 'appconfig.view', title: 'ERP Settings', group: 'admin' },
   { id: 'mes', label: 'MES Settings', icon: 'sliders', perm: 'appconfig.view', title: 'MES Settings', group: 'admin' },
@@ -25,6 +26,13 @@ export const ADMIN_PAGES: AdminPage[] = [
   { id: 'system', label: 'Eagle Engine', icon: 'server', perm: 'settings.view', title: 'Eagle Engine', group: 'admin' },
   { id: 'license', label: 'License', icon: 'key', perm: 'settings.view', title: 'License', group: 'admin' },
   { id: 'iso', label: 'ISO Conformance', icon: 'approve', perm: 'iso.view', title: 'ISO Conformance', group: 'admin' },
+  { id: 'documents', label: 'Documents', icon: 'folder', perm: 'documents.view', title: 'Documents', group: 'admin' },
+  { id: 'reportSchedules', label: 'Report Schedules', icon: 'calendar', perm: 'reports.manage', title: 'Report Schedules', group: 'admin' },
+  { id: 'accessPolicies', label: 'Access Policies', icon: 'lock', perm: 'users.view', title: 'Access Policies', group: 'admin' },
+  { id: 'traceability', label: 'SRS Traceability', icon: 'approve', perm: 'settings.view', title: 'SRS Traceability', group: 'admin' },
+  { id: 'docs', label: 'Documentation', icon: 'help', perm: 'projects.view', title: 'Documentation', group: 'admin' },
+  { id: 'performance', label: 'Performance', icon: 'gauge', perm: 'monitoring.view', title: 'Performance', group: 'admin' },
+  { id: 'aiModels', label: 'AI Models', icon: 'ai', perm: 'ai.manage', title: 'AI Models', group: 'admin' },
   { id: 'build', label: 'Build', icon: 'rocket', perm: 'packages.deploy', title: 'Build · Windows exe, web, server and Android APK', group: 'build' }
 ];
 export const adminPage = (id: string) => ADMIN_PAGES.find((p) => p.id === id) || ADMIN_PAGES[0];
@@ -52,14 +60,16 @@ export const HUBS: Hub[] = [
   { id: 'executions', section: 'Operate', label: 'Executions', icon: 'ecu', title: 'Executions, queue, schedules, triggers and events', views: [S('execution')] },
   { id: 'services', section: 'Operate', label: 'Business Services', icon: 'services', title: 'Business services: start, stop, endpoints', views: [S('services')] },
   { id: 'health', section: 'Operate', label: 'Health', icon: 'chart', title: 'Server, execution engine, applications, services and devices: live health', views: [A('monitoring')] },
+  { id: 'documents', section: 'Operate', label: 'Documents', icon: 'folder', title: 'Documents: folders, versions, search and the trash', views: [A('documents')] },
+  { id: 'reportSchedules', section: 'Operate', label: 'Report Schedules', icon: 'calendar', title: 'Reports that run by themselves and save Excel or CSV files in Documents', views: [A('reportSchedules')] },
   { id: 'logs', section: 'Operate', label: 'Logs', icon: 'logs', title: 'System, execution and error logs', views: [S('logs')] },
   { id: 'admin', section: 'Administer', label: 'Administer', icon: 'gear', sections: true,
     title: 'Organization, users and access; applications, devices and packages; Eagle Engine, backup and license; ISO conformance and audit',
     views: [A('dashboard')].concat(
-      G('Organization', [A('enterprise'), A('organization'), A('business'), A('users'), A('roles'), S('security')]),
+      G('Organization', [A('enterprise'), A('organization'), A('business'), A('users'), A('groups'), A('roles'), A('accessPolicies'), S('security')]),
       G('Applications', [A('erp'), A('mes'), A('apps'), PKG, A('updates')]),
-      G('Eagle Engine', [A('system'), A('backup'), A('license')]),
-      G('Compliance', [A('iso'), A('audit')])) }
+      G('Eagle Engine', [A('system'), A('backup'), A('performance'), A('aiModels'), A('license')]),
+      G('Compliance', [A('iso'), A('traceability'), A('audit')])) }
 ];
 interface Opener { open(kind: string, ref: string | number, title: string, icon?: string): void }
 export const hubById = (id: string) => HUBS.find((h) => h.id === id) || null;

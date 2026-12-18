@@ -110,17 +110,46 @@ async function start() {
   await listen(apiServer, cfg.general.apiPort, host, 'REST API');
   await listen(wsServer, cfg.general.wsPort, host, 'WebSocket');
   servers.push(consoleServer, apiServer, wsServer);
+  // HTTPS (core/tls.js): the REST API, the App Runtime and downloads, encrypted, on a port of its own.
+  const tlsCfg = require('./core/tls');
+  if (tlsCfg.settings().enabled) {
+    try {
+      const cred = tlsCfg.credentials();
+      const httpsServer = require('https').createServer({ key: cred.key, cert: cred.cert, minVersion: 'TLSv1.2' }, app.create('api'));
+      await new Promise((resolve, reject) => { httpsServer.once('error', reject); httpsServer.listen(tlsCfg.settings().port, host, resolve); });
+      servers.push(httpsServer);
+      tlsCfg.setCurrent({ cert: cred.cert, source: cred.source, listening: true });
+      log.info('HTTPS listening on https://' + host + ':' + tlsCfg.settings().port + ' (' + cred.source + ' certificate ' + tlsCfg.fingerprint(cred.cert) + ')');
+    } catch (e) {
+      tlsCfg.setCurrent({ listening: false, error: e.message });
+      log.error('HTTPS could not start: ' + e.message);
+    }
+  }
   hub.start(wsServer);
+  await require('./core/discovery').start(SERVER_VERSION);
   runtime.ports = { console: cfg.general.consolePort, api: cfg.general.apiPort, ws: cfg.general.wsPort };
   services.setApiInfo({ status: 'running', ports: runtime.ports });
 
   // Execution, services and scheduled system jobs.
   await ecu.start();
   tasks.start();
+  await require('./resources/plugins').reload().then((n) => { if (n) log.info(n + ' plugin handler(s) registered'); }).catch((e) => log.warn('Plugins not loaded: ' + e.message));
   scheduler.registerSystemJob('SessionCleanup', '@every 10m', () => auth.purgeExpired());
-  scheduler.registerSystemJob('TaskExpiry', '@every 1m', () => tasks.expireDue());
+  scheduler.registerSystemJob('TaskExpiry', '@every 1m', async () => { await tasks.escalateDue(); return tasks.expireDue(); });
   scheduler.registerSystemJob('DataRetention', '30 3 * * *', retention);
+  // Dependency and code scan (security/depscan.js), every Sunday; the result shows under Security.
+  scheduler.registerSystemJob('SecurityScan', '15 4 * * 0', async () => {
+    const out = await require('./security/depscan').scanAll('schedule');
+    const high = (out.dependencies.items.concat(out.code.items)).filter((f) => f.severity === 'critical' || f.severity === 'high').length;
+    if (high) log.warn('Security scan: ' + high + ' critical or high finding(s); see Security › Scans');
+  });
+  scheduler.registerSystemJob('ReportSchedules', '@every 20s', () => require('./reports/schedules').runDue());
   scheduler.registerSystemJob('DataBackup', cfg.backup.schedule, async () => { if (config.get().backup.enabled) await backup.create('schedule', 'system'); });
+  // Incremental backups between the full ones (off while its schedule is empty).
+  scheduler.registerSystemJob('DataBackupIncremental', cfg.backup.incrementalSchedule || cfg.backup.schedule, async () => {
+    const b = config.get().backup;
+    if (b.enabled && b.incrementalSchedule && !backup.isRunning()) await backup.create('schedule', 'system', { kind: 'incremental' });
+  });
   await scheduler.start();
   await services.startConfigured();
   if (cfg.options.performanceMonitoring) metrics.start();
@@ -129,6 +158,7 @@ async function start() {
     if (next.general.logLevel !== before.general.logLevel) { logger.setLevel(next.general.logLevel); log.info('Log level set to ' + next.general.logLevel); }
     if (next.options.performanceMonitoring !== before.options.performanceMonitoring) { if (next.options.performanceMonitoring) metrics.start(); else metrics.stop(); }
     if (next.backup.schedule !== before.backup.schedule) scheduler.updateSystemJob('DataBackup', next.backup.schedule);
+    if (next.backup.incrementalSchedule !== before.backup.incrementalSchedule || next.backup.schedule !== before.backup.schedule) scheduler.updateSystemJob('DataBackupIncremental', next.backup.incrementalSchedule || next.backup.schedule);
     if (JSON.stringify(next.integration) !== JSON.stringify(before.integration)) cps.reload().catch(() => {});
   });
 
@@ -145,6 +175,10 @@ async function retention() {
   const meas = await db.query('DELETE FROM cps_measurements WHERE ts < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT 500000', [c.integration.measurementRetentionDays]);
   const evl = await db.query('DELETE FROM event_log WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT 200000', [c.execution.historyRetentionDays]);
   log.info('Retention removed ' + logs.affectedRows + ' log(s), ' + execs.affectedRows + ' execution(s), ' + meas.affectedRows + ' measurement(s), ' + evl.affectedRows + ' event(s)');
+  const ai = await require('./ai/models').purge();
+  if (ai) log.info('AI inference log retention removed ' + ai + ' row(s)');
+  const biz = await require('./resources/retention').run();
+  if (biz.deleted || biz.kept) log.info('Business data retention removed ' + biz.deleted + ' row(s)' + (biz.kept ? ', ' + biz.kept + ' kept (still referred to or locked)' : ''));
 }
 
 async function shutdown(reason) {
@@ -154,6 +188,7 @@ async function shutdown(reason) {
   const force = setTimeout(() => { process.stderr.write('Forced exit after shutdown timeout\n'); process.exit(1); }, 30000);
   try {
     hub.stop();
+    require('./core/discovery').stop();
     servers.forEach((s) => s.close());
     scheduler.stop();
     metrics.stop();

@@ -83,6 +83,8 @@ const P: Record<string, React.ReactNode> = {
   server: <><rect x="3" y="3" width="18" height="7" rx="1.5" /><rect x="3" y="14" width="18" height="7" rx="1.5" /><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" /></>,
   minimize: <path d="M5 12h14" />,
   maximize: <rect x="5" y="5" width="14" height="14" rx="1" />,
+  columns: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16" /></>,
+  popout: <><path d="M14 4h6v6" /><path d="M20 4l-8 8" /><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4" /></>,
   send: <path d="M22 2L11 13M22 2l-7 20-4-9-9-4z" />,
   json: <><path d="M8 3H7a2 2 0 00-2 2v5c0 1-1 2-2 2 1 0 2 1 2 2v5a2 2 0 002 2h1M16 3h1a2 2 0 012 2v5c0 1 1 2 2 2-1 0-2 1-2 2v5a2 2 0 01-2 2h-1" /></>,
   save: <><path d="M5 3h11l4 4v14H4V3z" /><path d="M8 3v5h8V3M8 21v-7h8v7" /></>,

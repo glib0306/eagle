@@ -27,7 +27,13 @@ async function send(userIds, msg) {
 
 // Active users holding a role (role recipients of tasks and broadcasts).
 async function usersWithRole(roleCode) {
-  const rows = await db.query('SELECT DISTINCT u.id FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id WHERE r.code = ? AND r.is_active = 1 AND u.is_active = 1', [roleCode]);
+  const rows = await db.query('SELECT DISTINCT u.id FROM users u JOIN ' + require('../security/roles-sql').EFFECTIVE_ROLES + ' ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id WHERE r.code = ? AND r.is_active = 1 AND u.is_active = 1', [roleCode]);
+  return rows.map((x) => x.id);
+}
+
+// Active members of a user group (group recipients of messages).
+async function usersInGroup(groupCode) {
+  const rows = await db.query('SELECT DISTINCT u.id FROM users u JOIN user_group_members gm ON gm.user_id = u.id JOIN user_groups g ON g.id = gm.group_id WHERE g.code = ? AND u.is_active = 1', [groupCode]);
   return rows.map((x) => x.id);
 }
 
@@ -58,4 +64,17 @@ async function own(user, id) {
   return m;
 }
 
-module.exports = { CATEGORIES, send, list, counts, own, present, usersWithRole };
+// Active user ids of a recipient list: user:<name> and role:<code> (unknown or inactive users are left out).
+async function recipientIds(list) {
+  const ids = new Set();
+  for (const x of list || []) {
+    const m = /^(user|role|group):(.+)$/.exec(String(x).trim());
+    if (!m) continue;
+    if (m[1] === 'role') (await usersWithRole(m[2])).forEach((id) => ids.add(id));
+    else if (m[1] === 'group') (await usersInGroup(m[2])).forEach((id) => ids.add(id));
+    else { const u = await db.one('SELECT id FROM users WHERE username = ? AND is_active = 1', [m[2]]); if (u) ids.add(u.id); }
+  }
+  return Array.from(ids);
+}
+
+module.exports = { CATEGORIES, send, list, counts, own, present, usersWithRole, usersInGroup, recipientIds };

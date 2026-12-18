@@ -1,9 +1,10 @@
 // Workflow / Process designer. Saves exactly the definition Eagle Engine's workflow engine executes:
-// { nodes: [{ id, type, name, ref, input, output, duration, retries, onError, assign, x, y }], flows: [{ id, from, to, condition, isDefault }] }
+// { nodes: [{ id, type, name, ref, input, output, duration, retries, onError, assign, x, y }], flows: [{ id, from, to, condition, isDefault, isError }] }
+// Notify, Loop and Error End steps; a step with on error "path" takes its error flow when it fails.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { get, put, post, Workflow, WfDef, WfNode, WfFlow, Activity, Script, Project, Execution, runAndWait, errorText } from '../api';
+import { get, put, post, bridge, Workflow, WfDef, WfNode, WfFlow, Activity, Script, Project, Resource, Execution, runAndWait, errorText } from '../api';
 import { Tab, useWs, useLoad, tabId } from '../store';
-import { Btn, Field, Input, Select, Badge, Tabs, Loading, ErrorBox, JsonBox, fmtDur, fmtTime, useRun, useSaveKey, DOMAINS, Empty, PropSection, PropRow, HeroCard, useToolbox } from '../ui';
+import { Btn, Field, Input, Select, Badge, Tabs, Loading, ErrorBox, JsonBox, fmtDur, fmtTime, useRun, useSaveKey, DOMAINS, Empty, PropSection, PropRow, HeroCard, useToolbox, download } from '../ui';
 import { Icon } from '@shared/icons';
 import { useCommands } from '../kinds';
 import { VersionsDialog } from './index';
@@ -20,11 +21,20 @@ export const NODE_TYPES: { type: string; label: string; icon: string; color: str
   { type: 'assign', label: 'Assign', icon: 'edit', color: '#a065ff', desc: 'Sets workflow variables from expressions' },
   { type: 'timer', label: 'Timer', icon: 'clock', color: '#2ad4e6', desc: 'Waits for a duration' },
   { type: 'event', label: 'Event', icon: 'bell', color: '#ff6fb5', desc: 'Publishes a Business Event' },
+  { type: 'task', label: 'User Task', icon: 'userTask', color: '#4fc3f7', desc: 'Assigns a task to a user or role and waits until it is done' },
+  { type: 'decision', label: 'Business Rule', icon: 'table', color: '#e0b400', desc: 'Evaluates a decision table (DMN)' },
+  { type: 'notify', label: 'Notify', icon: 'message', color: '#ff9f43', desc: 'Sends an inbox message to users or roles' },
+  { type: 'loop', label: 'Loop', icon: 'refresh', color: '#7d8cff', desc: 'Repeats its body path for each item of a list or while a condition holds' },
+  { type: 'error', label: 'Error End', icon: 'alert', color: '#ff4d4f', desc: 'Ends the workflow as failed with a message' },
+  { type: 'http', label: 'HTTP Call', icon: 'globe', color: '#00b4d8', desc: 'Calls a service on this computer or the local network' },
+  { type: 'ai', label: 'AI Task', icon: 'cpu', color: '#b37feb', desc: 'Asks the local AI model and keeps the answer' },
+  { type: 'data', label: 'Data', icon: 'db', color: '#52c41a', desc: 'Adds, changes, deletes or finds rows of a table' },
+  { type: 'wait', label: 'Wait for Event', icon: 'hourglass', color: '#faad14', desc: 'Waits for a Business Event (e.g. a device alarm)' },
   { type: 'end', label: 'End', icon: 'check', color: '#22d36b', desc: 'Finishes the workflow' }
 ];
 const typeInfo = (t: string) => NODE_TYPES.find((x) => x.type === t) || NODE_TYPES[1];
 // Workflow Tools palette (mockup names) and the engine step each one creates.
-const TOOLS: { label: string; icon: string; type: string; name: string; title: string }[] = [
+const TOOLS: { label: string; icon: string; type: string; name: string; title: string; kind?: string }[] = [
   { label: 'Start', icon: 'play', type: 'start', name: 'Start', title: 'Start event' },
   { label: 'End', icon: 'checkCircle', type: 'end', name: 'End', title: 'End event' },
   { label: 'Service Task', icon: 'gear', type: 'activity', name: 'Service Task', title: 'Runs a Business Activity on the ECU' },
@@ -36,7 +46,17 @@ const TOOLS: { label: string; icon: string; type: string; name: string; title: s
   { label: 'Timer', icon: 'clock', type: 'timer', name: 'Timer', title: 'Waits for a duration' },
   { label: 'Event', icon: 'bell', type: 'event', name: 'Event', title: 'Publishes a Business Event' },
   { label: 'Message', icon: 'message', type: 'event', name: 'Message', title: 'Publishes a Business Event as a message' },
-  { label: 'Data', icon: 'db', type: 'assign', name: 'Set Data', title: 'Sets workflow variables from expressions' }
+  { label: 'Data', icon: 'db', type: 'assign', name: 'Set Data', title: 'Sets workflow variables from expressions' },
+  { label: 'User Task', icon: 'userTask', type: 'task', name: 'User Task', title: 'A person does it: manual work or a Business Activity; the workflow waits', kind: 'manual' },
+  { label: 'Approval', icon: 'approve', type: 'task', name: 'Approval', title: 'A person approves or rejects; route on task.decision' },
+  { label: 'Business Rule', icon: 'table', type: 'decision', name: 'Business Rule', title: 'Evaluates a decision table (DMN) and keeps its result' },
+  { label: 'Notify', icon: 'message', type: 'notify', name: 'Notify', title: 'Sends an inbox message to users or roles; {{variable}} in the text' },
+  { label: 'Loop', icon: 'refresh', type: 'loop', name: 'Loop', title: 'For each item of a list, or while a condition holds: the body path comes back to the loop, the default flow leaves it' },
+  { label: 'Error End', icon: 'alert', type: 'error', name: 'Error End', title: 'Ends the workflow as failed with a message' },
+  { label: 'HTTP Call', icon: 'globe', type: 'http', name: 'HTTP Call', title: 'Calls a service on this computer or the local network (by IP)' },
+  { label: 'AI Task', icon: 'cpu', type: 'ai', name: 'AI Task', title: 'Asks the local AI model; {{variable}} in the request' },
+  { label: 'Data', icon: 'db', type: 'data', name: 'Data', title: 'Adds, changes, deletes or finds rows without an activity' },
+  { label: 'Wait for Event', icon: 'hourglass', type: 'wait', name: 'Wait', title: 'Waits for a Business Event such as a device alarm, with a time limit' }
 ];
 // Steps in the order a run reaches them (breadth first from the start).
 function orderedSteps(def: WfDef): WfNode[] {
@@ -61,7 +81,7 @@ function workflowVars(def: WfDef): { name: string; how: string; where: string }[
   return out;
 }
 
-function size(n: WfNode) { return n.type === 'start' || n.type === 'end' ? { w: 52, h: 52 } : n.type === 'exclusive' || n.type === 'parallel' ? { w: 60, h: 60 } : { w: 160, h: 58 }; }
+function size(n: WfNode) { return n.type === 'start' || n.type === 'end' || n.type === 'error' ? { w: 52, h: 52 } : n.type === 'exclusive' || n.type === 'parallel' ? { w: 60, h: 60 } : { w: 160, h: 58 }; }
 function center(n: WfNode) { const s = size(n); return { x: (n.x || 0) + s.w / 2, y: (n.y || 0) + s.h / 2 }; }
 
 // Places nodes in columns by their distance from the start (used for definitions without positions).
@@ -95,6 +115,8 @@ export function simulate(def: WfDef, input: any, mocks: Record<string, any>, max
   const out = (id: string) => def.flows.filter((f) => f.from === id);
   const inCount = (id: string) => def.flows.filter((f) => f.to === id).length;
   const arrivals: Record<string, number> = {};
+  const loops: Record<string, { i: number; items?: any[] }> = {};
+  const tpl = (t: string | undefined, sc: any) => String(t || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m0, k) => { const x = k.split('.').reduce((o: any, p: string) => (o == null ? undefined : o[p]), sc); return x === undefined || x === null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); });
   const start = def.nodes.find((n) => n.type === 'start');
   if (!start) return { path, vars, log, error: 'No start event' };
   let tokens = [start.id]; let steps = 0;
@@ -110,6 +132,34 @@ export function simulate(def: WfDef, input: any, mocks: Record<string, any>, max
         if (n.type === 'parallel' && inCount(id) > 1) { arrivals[id] = (arrivals[id] || 0) + 1; if (arrivals[id] < inCount(id)) continue; arrivals[id] = 0; log.push('Join ' + label); }
         path.push(id);
         if (n.type === 'end') { log.push('End ' + label); continue; }
+        if (n.type === 'error') throw new Error('Error end ' + label + ': ' + tpl(n.message, scope));
+        if (n.type === 'loop') {
+          const flows = out(id); const body = flows.find((f) => !f.isDefault && !f.isError); const done = flows.find((f) => f.isDefault);
+          let L = loops[id]; const as = n.as || 'item'; const max = Math.min(Number(n.max) || 1000, 10000);
+          if (!L) {
+            L = { i: 0 };
+            if ((n.mode || 'each') === 'each') { const items = expr.evaluate(String(n.items || ''), scope); if (!Array.isArray(items)) throw new Error('Loop ' + label + ': ' + n.items + ' is not a list'); L.items = items; }
+            loops[id] = L;
+          }
+          const more = L.items ? L.i < L.items.length : !!expr.evaluate(String(n.condition || 'false'), scope);
+          if (more && !L.items && L.i >= max) throw new Error('Loop ' + label + ' repeated ' + max + ' times and its condition still holds');
+          if (more && body) { if (L.items) vars[as] = L.items[L.i]; vars[as + 'Index'] = L.i; L.i++; log.push('Loop ' + label + ' round ' + L.i + (L.items ? ': ' + as + ' = ' + JSON.stringify(vars[as]) : '')); next.push(body.to); continue; }
+          delete loops[id]; log.push('Loop ' + label + ' done after ' + L.i + ' round(s)'); if (done) next.push(done.to); continue;
+        }
+        if (n.type === 'notify') log.push('Notify ' + (n.recipients || []).map((r) => tpl(r, scope)).join(', ') + ': ' + tpl(n.title, scope));
+        if (n.type === 'http' || n.type === 'ai' || n.type === 'data' || n.type === 'wait') {
+          const r = mocks[n.id] !== undefined ? mocks[n.id] : n.type === 'http' ? { status: 200, body: {} } : n.type === 'ai' ? 'answer' : n.type === 'data' ? (n.op === 'query' ? [] : { key: 1 }) : {};
+          if (r && typeof r === 'object' && typeof (r as any).$error === 'string') {
+            vars.lastError = (r as any).$error; const ef = out(id).find((f) => f.isError);
+            if (n.onError === 'path' && ef) { log.push(label + ' fails (mock): ' + vars.lastError + ' → error path'); next.push(ef.to); continue; }
+            if (n.onError !== 'continue') throw new Error(label + ': ' + vars.lastError);
+          } else {
+            const what = n.type === 'http' ? (n.method || 'GET') + ' ' + tpl(n.url, scope) : n.type === 'ai' ? 'AI: ' + tpl(n.prompt, scope) : n.type === 'data' ? 'Data ' + n.op + ' ' + n.table : 'Wait for ' + n.event;
+            const outName = n.output || (n.type === 'http' ? 'http' : n.type === 'ai' ? 'answer' : n.type === 'wait' ? 'event' : '');
+            if (outName) vars[outName] = r;
+            log.push(what + ' → mock ' + JSON.stringify(r));
+          }
+        }
         if (n.type === 'exclusive') {
           const flows = out(id);
           const hit = flows.find((f) => f.condition && !f.isDefault && expr.evaluate(String(f.condition), scope));
@@ -119,20 +169,56 @@ export function simulate(def: WfDef, input: any, mocks: Record<string, any>, max
           next.push(chosen.to); continue;
         }
         if (n.type === 'assign') Object.keys(n.assign || {}).forEach((k) => { vars[k] = expr.evaluate(String(n.assign![k]), scope); log.push(label + ': ' + k + ' = ' + JSON.stringify(vars[k])); });
-        if (n.type === 'activity' || n.type === 'script') {
+        if (n.type === 'activity' || n.type === 'script' || n.type === 'decision') {
           const inp = n.input && Object.keys(n.input).length ? Object.keys(n.input).reduce((o: any, k) => { o[k] = expr.evaluate(String(n.input![k]), scope); return o; }, {}) : Object.assign({}, vars);
           const r = mocks[n.id] !== undefined ? mocks[n.id] : {};
-          log.push((n.type === 'activity' ? 'Activity ' : 'Script ') + (n.ref || '?') + ' input ' + JSON.stringify(inp) + ' → mock ' + JSON.stringify(r));
+          if (r && typeof r === 'object' && typeof r.$error === 'string') {
+            vars.lastError = r.$error;
+            const ef = out(id).find((f) => f.isError);
+            if (n.onError === 'path' && ef) { log.push(label + ' fails (mock): ' + r.$error + ' → error path'); next.push(ef.to); continue; }
+            if (n.onError === 'continue') { log.push(label + ' fails (mock) and is skipped: ' + r.$error); out(id).filter((f) => !f.isError).forEach((f) => next.push(f.to)); continue; }
+            throw new Error(label + ': ' + r.$error);
+          }
+          log.push((n.type === 'activity' ? 'Activity ' : n.type === 'decision' ? 'Decision table ' : 'Script ') + (n.ref || '?') + ' input ' + JSON.stringify(inp) + ' → mock ' + JSON.stringify(r));
           if (n.output) vars[n.output] = r; else if (r && typeof r === 'object' && !Array.isArray(r)) Object.assign(vars, r);
+        }
+        if (n.type === 'task') {
+          const r = mocks[n.id] !== undefined ? mocks[n.id] : { status: 'completed', decision: (n.kind || 'approval') === 'approval' ? 'approved' : null };
+          log.push('Task ' + label + ' for ' + (n.assignee || '?') + ' → mock ' + JSON.stringify(r));
+          if (n.output) vars[n.output] = r; else vars.task = r;
         }
         if (n.type === 'timer') log.push('Timer ' + label + ' waits ' + n.duration + ' ms (skipped in simulation)');
         if (n.type === 'event') log.push('Event ' + n.ref + ' would be published');
-        out(id).forEach((f) => next.push(f.to));
+        out(id).filter((f) => !f.isError).forEach((f) => next.push(f.to));
       }
       tokens = next;
     }
   } catch (e: any) { return { path, vars, log, error: e.message }; }
   return { path, vars, log };
+}
+
+// Who is told by a Notify step: users and roles (role:<code> / user:<name>, or user:{{variable}}).
+function Recipients({ value, onValue, disabled, roles, users }: { value: string[]; onValue(v: string[]): void; disabled?: boolean; roles: { code: string; name: string }[]; users: { code: string; name: string }[] }) {
+  const [pick, setPick] = useState('role:');
+  return (
+    <div className="wf-recipients">
+      {value.map((r) => <span key={r} className="chip">{r}{!disabled ? <button className="x" title="Remove" onClick={() => onValue(value.filter((x) => x !== r))}><Icon name="x" size={10} /></button> : null}</span>)}
+      {!disabled ? <div className="row gap"><Assignee value={pick} roles={roles} users={users} onValue={setPick} /><Btn small icon="plus" disabled={!/^(role|user):\S+$/.test(pick) || value.indexOf(pick) >= 0} onClick={() => { onValue(value.concat([pick])); setPick(pick.split(':')[0] + ':'); }}>Add</Btn></div> : null}
+    </div>
+  );
+}
+
+// Who does a task: a role (every user with it) or one user, saved as role:<code> / user:<name>.
+function Assignee({ value, onValue, disabled, roles, users }: { value: string; onValue(v: string): void; disabled?: boolean; roles: { code: string; name: string }[]; users: { code: string; name: string }[] }) {
+  const m = /^(role|user):(.*)$/.exec(value || '');
+  const kind = m ? m[1] : 'role'; const who = m ? m[2] : '';
+  const list = kind === 'role' ? roles : users;
+  return (
+    <div className="wf-assignee">
+      <Select value={kind} disabled={disabled} onValue={(k) => onValue(k + ':')} options={[{ value: 'role', label: 'Role' }, { value: 'user', label: 'User' }]} />
+      <Select value={who} disabled={disabled} placeholder="(choose)" onValue={(v) => onValue(kind + ':' + v)} options={list.map((x) => ({ value: x.code, label: x.code + (x.name && x.name !== x.code ? ' · ' + x.name : '') }))} />
+    </div>
+  );
 }
 
 export default function WorkflowEditor({ id, tab, active }: { id: number; tab: Tab; active: boolean }) {
@@ -160,6 +246,12 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
   const activities = useLoad(() => get<{ items: Activity[] }>('/activities'), []);
   const scripts = useLoad(() => get<{ items: Script[] }>('/scripts'), []);
   const events = useLoad(() => get<{ items: any[] }>('/events').catch(() => ({ items: [] })), []);
+  const people = useLoad(async () => ({
+    roles: await get<{ items: { code: string; name: string }[] }>('/roles').then((r) => r.items.map((x) => ({ code: x.code, name: x.name }))).catch(() => [] as { code: string; name: string }[]),
+    users: await get<{ items: { username: string; displayName?: string }[] }>('/users').then((r) => r.items.map((x) => ({ code: x.username, name: x.displayName || x.username }))).catch(() => [] as { code: string; name: string }[])
+  }), []);
+  const decisions = useLoad(() => get<{ items: Resource[] }>('/resources?kind=decision').catch(() => ({ items: [] as Resource[] })), []);
+  const dataTables = useLoad(() => get<{ items: { name: string }[] }>('/data/tables').then((r) => r.items).catch(() => [] as { name: string }[]), []);
   const projects = useLoad(() => get<{ items: Project[] }>('/projects'), []);
   const [sub, setSub] = useState('design');
   const runs = useLoad(() => (wf ? get<{ items: Execution[] }>('/executions?type=workflow&limit=30&q=' + encodeURIComponent(wf.code)).then((r) => r.items).catch(() => [] as Execution[]) : Promise.resolve([] as Execution[])), [wf ? wf.code : '', exec ? exec.status : '']);
@@ -174,7 +266,7 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
 
   const touch = () => { setDirtyState(true); ws.setDirty(key, true); };
   const setDef = useCallback((d: WfDef, noUndo?: boolean) => {
-    setDefState((prev) => { if (prev && !noUndo) { undo.current.push(prev); if (undo.current.length > 100) undo.current.shift(); redo.current = []; } return d; });
+    setDefState((prev) => { if (prev && !noUndo) { undo.current.push(prev); if (undo.current.length > 100) undo.current.shift(); redo.current = []; } return prev && prev.output && d.output === undefined ? Object.assign({}, d, { output: prev.output }) : d; });
     touch();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const doUndo = () => { const p = undo.current.pop(); if (p && def) { redo.current.push(def); setDefState(p); touch(); } };
@@ -183,10 +275,27 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
   const localCheck = useCallback((d: WfDef) => {
     const errs: string[] = [];
     if (d.nodes.filter((n) => n.type === 'start').length !== 1) errs.push('Workflow needs exactly one start event');
-    if (!d.nodes.some((n) => n.type === 'end')) errs.push('Workflow needs at least one end event');
+    if (!d.nodes.some((n) => n.type === 'end' || n.type === 'error')) errs.push('Workflow needs at least one end event');
     d.nodes.forEach((n) => {
-      if ((n.type === 'activity' || n.type === 'script' || n.type === 'event') && !n.ref) errs.push((n.name || n.id) + ': choose the ' + n.type + ' it runs');
-      if (n.type !== 'end' && !d.flows.some((f) => f.from === n.id)) errs.push((n.name || n.id) + ' has no outgoing flow');
+      if ((n.type === 'activity' || n.type === 'script' || n.type === 'event' || n.type === 'decision') && !n.ref) errs.push((n.name || n.id) + (n.type === 'decision' ? ': choose the decision table it evaluates' : ': choose the ' + n.type + ' it runs'));
+      if (n.type === 'task' && !/^(role|user):\S+$/.test(n.assignee || '')) errs.push((n.name || n.id) + ': choose who does the task (a role or a user)');
+      if (n.type === 'task' && (n.kind || 'approval') === 'activity' && !n.ref) errs.push((n.name || n.id) + ': choose the activity the task executes');
+      if (n.type === 'task' && n.escalateMinutes && n.dueMinutes && n.escalateMinutes >= n.dueMinutes) errs.push((n.name || n.id) + ' must escalate before it is due');
+      if (n.type !== 'end' && n.type !== 'error' && !d.flows.some((f) => f.from === n.id)) errs.push((n.name || n.id) + ' has no outgoing flow');
+      if (n.type === 'notify' && !(n.recipients || []).length) errs.push((n.name || n.id) + ': choose who is told (users or roles)');
+      if (n.type === 'notify' && !String(n.title || '').trim()) errs.push((n.name || n.id) + ': give the message a title');
+      if (n.type === 'loop') {
+        const outs = d.flows.filter((f) => f.from === n.id);
+        if ((n.mode || 'each') === 'each' ? !n.items : !n.condition) errs.push((n.name || n.id) + ((n.mode || 'each') === 'each' ? ': choose the list to go through' : ': give the condition to repeat while'));
+        if (outs.filter((f) => f.isDefault).length !== 1 || outs.filter((f) => !f.isDefault && !f.isError).length !== 1) errs.push((n.name || n.id) + ': a loop needs one body flow and one default flow that leaves it');
+      }
+      if (n.type === 'error' && !String(n.message || '').trim()) errs.push((n.name || n.id) + ': give the error message');
+      if (n.type === 'http' && !/^https?:\/\//.test(n.url || '')) errs.push((n.name || n.id) + ': give the address (http://…)');
+      if (n.type === 'ai' && !String(n.prompt || '').trim()) errs.push((n.name || n.id) + ': write the request to the AI model');
+      if (n.type === 'data' && (!n.table || !n.op)) errs.push((n.name || n.id) + ': choose the table and what to do');
+      if (n.type === 'data' && (n.op === 'update' || n.op === 'delete') && !n.key) errs.push((n.name || n.id) + ': give the key of the row');
+      if (n.type === 'wait' && !n.event) errs.push((n.name || n.id) + ': choose the event to wait for');
+      if (n.onError === 'path' && d.flows.filter((f) => f.from === n.id && f.isError).length !== 1) errs.push((n.name || n.id) + ': on error "path" needs one error flow (mark a flow as the error flow)');
       if (n.type !== 'start' && !d.flows.some((f) => f.to === n.id)) errs.push((n.name || n.id) + ' is never reached (no incoming flow)');
       Object.keys(n.input || {}).forEach((k) => { const e = expr.validate(String(n.input![k])); if (e) errs.push((n.name || n.id) + ' input ' + k + ': ' + e); });
       Object.keys(n.assign || {}).forEach((k) => { const e = expr.validate(String(n.assign![k])); if (e) errs.push((n.name || n.id) + ' assign ' + k + ': ' + e); });
@@ -264,7 +373,10 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
 
   const canEditWf = !!wf && !wf.packageName && ws.can('workflows.manage');
   const addToolRef = useRef<(t: typeof TOOLS[0]) => void>(() => undefined);
-  useToolbox(() => ({ title: 'Workflow Tools', groups: [{ items: TOOLS.map((t) => ({ icon: t.icon, label: t.label, title: t.title, disabled: !canEditWf, run: () => addToolRef.current(t) })) }] }), [canEditWf]);
+  const bpmnRef = useRef<{ imp(): void; exp(): void }>({ imp: () => undefined, exp: () => undefined });
+  useToolbox(() => ({ title: 'Workflow Tools', groups: [{ items: TOOLS.map((t) => ({ icon: t.icon, label: t.label, title: t.title, disabled: !canEditWf, run: () => addToolRef.current(t) })) },
+    { label: 'BPMN 2.0', items: [{ icon: 'upload', label: 'Import BPMN', title: 'Replace this diagram with a .bpmn file (Camunda, Axelor, bpmn.io)', disabled: !canEditWf, run: () => bpmnRef.current.imp() },
+      { icon: 'download', label: 'Export BPMN', title: 'Save this diagram as a .bpmn file', run: () => bpmnRef.current.exp() }] }] }), [canEditWf]);
   useEffect(() => { if (wf) ws.setStatus({ Workflow: wf.code, Type: 'Business Process', Version: 'v' + wf.version, Steps: String(def ? def.nodes.length : 0) }); }, [wf, def ? def.nodes.length : 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) return <div className="pad"><ErrorBox error={error} /></div>;
@@ -280,11 +392,38 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
     const p = at || toCanvas(svg.current!.getBoundingClientRect().left + svg.current!.clientWidth / 2, svg.current!.getBoundingClientRect().top + svg.current!.clientHeight / 2);
     n.x = Math.round((p.x - s.w / 2) / 10) * 10; n.y = Math.round((p.y - s.h / 2) / 10) * 10;
     if (type === 'timer') n.duration = 1000;
+    if (type === 'task') { n.kind = 'approval'; n.assignee = ''; }
+    if (type === 'notify') { n.recipients = []; n.title = ''; }
+    if (type === 'loop') { n.mode = 'each'; n.items = ''; n.as = 'item'; }
+    if (type === 'error') n.message = 'Failed: {{lastError}}';
+    if (type === 'http') { n.method = 'GET'; n.url = 'http://127.0.0.1/'; n.output = 'response'; }
+    if (type === 'ai') { n.prompt = ''; n.output = 'answer'; }
+    if (type === 'data') { n.op = 'insert'; n.table = ''; n.values = {}; }
+    if (type === 'wait') { n.event = ''; n.timeoutSec = 300; n.output = 'event'; }
     setDef({ nodes: def.nodes.concat([n]), flows: def.flows });
     setSel({ kind: 'node', id: n.id });
     return n;
   };
-  addToolRef.current = (t) => { if (sub !== 'design') setSub('design'); const n = addNode(t.type); if (n && t.name) { const cnt = def.nodes.filter((x) => (x.name || '').indexOf(t.name) === 0).length; const nm = t.type === 'start' || t.type === 'end' ? t.name : t.name + (cnt ? ' ' + (cnt + 1) : ''); setDefState((d) => (d ? { nodes: d.nodes.map((x) => (x.id === n.id ? Object.assign({}, x, { name: nm }) : x)), flows: d.flows } : d)); } };
+  addToolRef.current = (t) => { if (sub !== 'design') setSub('design'); const n = addNode(t.type); if (n && t.name) { const cnt = def.nodes.filter((x) => (x.name || '').indexOf(t.name) === 0).length; const nm = t.type === 'start' || t.type === 'end' ? t.name : t.name + (cnt ? ' ' + (cnt + 1) : ''); setDefState((d) => (d ? Object.assign({}, d, { nodes: d.nodes.map((x) => (x.id === n.id ? Object.assign({}, x, { name: nm }, t.kind ? { kind: t.kind } : {}) : x)) }) : d)); } };
+  bpmnRef.current = {
+    imp: async () => {
+      const f = await bridge.openFile({ filters: [{ name: 'BPMN', extensions: ['bpmn', 'xml'] }] });
+      if (!f.opened || !f.content) return;
+      try {
+        const r = await post<{ definition: WfDef; name: string; processId: string; warnings: string[]; errors: string[] }>('/workflows/from-bpmn', { xml: f.content });
+        let d = r.definition;
+        if (d.nodes.some((n) => n.x === undefined || n.y === undefined)) d = autoLayout(d);
+        if (sub !== 'design') setSub('design');
+        setDef(d); setSel(null); setProblems(r.warnings.concat(r.errors));
+        r.warnings.concat(r.errors).forEach((w) => ws.log('warn', wf.code, w));
+        ws.toast('Imported ' + (r.name || r.processId || f.name) + ': ' + d.nodes.length + ' step(s); save to keep it', 'success');
+      } catch (e: any) { ws.toast(errorText(e), 'error'); }
+    },
+    exp: async () => {
+      try { const r = await post<{ xml: string }>('/workflows/to-bpmn', { definition: def, code: wf.code, name: meta.name }); await download(wf.code + '.bpmn', r.xml, [{ name: 'BPMN', extensions: ['bpmn'] }]); }
+      catch (e: any) { ws.toast(errorText(e), 'error'); }
+    }
+  };
   const zoom = (f: number) => { if (!svg.current) return; const w = svg.current.clientWidth / 2; const h = svg.current.clientHeight / 2; const k = Math.max(0.3, Math.min(2.5, view.k * f)); setView({ k, x: w - (w - view.x) * (k / view.k), y: h - (h - view.y) * (k / view.k) }); };
   const onDown = (e: React.MouseEvent, nodeId?: string, port?: boolean) => {
     e.stopPropagation();
@@ -359,8 +498,8 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
   const chain = steps.filter((n) => ['start', 'end', 'exclusive', 'parallel'].indexOf(n.type) < 0).map((n) => n.name || n.id);
   const counts = { tasks: def.nodes.filter((n) => ['activity', 'script', 'assign', 'timer', 'event'].indexOf(n.type) >= 0).length, gateways: def.nodes.filter((n) => n.type === 'exclusive' || n.type === 'parallel').length, events: def.nodes.filter((n) => n.type === 'start' || n.type === 'end' || n.type === 'event').length, flows: def.flows.length };
   const actOf = (code?: string) => (code && activities.data ? activities.data.items.find((x) => x.code === code) : undefined);
-  const stepKind = (n: WfNode) => (n.type === 'activity' ? ((actOf(n.ref) || { type: '' }).type === 'process' ? 'Sub Process' : 'Service Task') : n.type === 'script' ? 'Script Task' : n.type === 'exclusive' ? 'Decision' : n.type === 'parallel' ? 'Parallel' : n.type === 'assign' ? 'Data' : n.type === 'timer' ? 'Timer' : n.type === 'event' ? 'Event' : n.type === 'start' ? 'Start' : 'End');
-  const stepOk = (n: WfNode) => !problems.some((pr) => pr.indexOf(n.name || n.id) === 0) && ((n.type !== 'activity' && n.type !== 'script' && n.type !== 'event') || !!n.ref);
+  const stepKind = (n: WfNode) => (n.type === 'activity' ? ((actOf(n.ref) || { type: '' }).type === 'process' ? 'Sub Process' : 'Service Task') : n.type === 'script' ? 'Script Task' : n.type === 'exclusive' ? 'Decision' : n.type === 'parallel' ? 'Parallel' : n.type === 'assign' ? 'Data' : n.type === 'timer' ? 'Timer' : n.type === 'event' ? 'Event' : n.type === 'decision' ? 'Business Rule' : n.type === 'task' ? ((n.kind || 'approval') === 'approval' ? 'Approval' : 'User Task') : n.type === 'start' ? 'Start' : 'End');
+  const stepOk = (n: WfNode) => !problems.some((pr) => pr.indexOf(n.name || n.id) === 0) && ((n.type !== 'activity' && n.type !== 'script' && n.type !== 'event' && n.type !== 'decision') || !!n.ref) && (n.type !== 'task' || /^(role|user):\S+$/.test(n.assignee || ''));
   const vars = workflowVars(def);
   // The names conditions and mappings may use: the workflow's variables (written by steps, results of activities,
   // the run input) and the user who started it.
@@ -372,7 +511,7 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
     def.nodes.forEach((n) => { if (n.type === 'activity' && !n.output) { const a = (activities.data ? activities.data.items : []).find((x) => x.code === n.ref); if (a) (a.outputArgs || []).forEach((x) => add(x.name)); } });
     return names.map((n): ExprField => ({ path: 'vars.' + n, label: n, type: 'any' })).concat([{ path: 'currentUser', label: 'user who started it', type: 'text' }]);
   })();
-  const unconfigured = def.nodes.filter((n) => (n.type === 'activity' || n.type === 'script' || n.type === 'event') && !n.ref).length;
+  const unconfigured = def.nodes.filter((n) => (n.type === 'activity' || n.type === 'script' || n.type === 'event' || n.type === 'decision') && !n.ref).length;
   const badConditions = def.flows.filter((f) => f.condition && expr.validate(String(f.condition))).length;
   // Mini map: all steps scaled into a small box; a click moves the view there.
   const mm = (() => {
@@ -386,8 +525,9 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
   const renderProps = () => {
     if (selNode) {
       const a0 = selNode.type === 'activity' ? actOf(selNode.ref) : undefined;
+      const d0 = selNode.type === 'decision' && decisions.data ? decisions.data.items.find((x) => x.code === selNode.ref) : undefined;
       return (
-        <>
+        <React.Fragment key={'step:' + selNode.id}>
           <div className="props-title"><Icon name={typeInfo(selNode.type).icon} size={18} style={{ color: typeInfo(selNode.type).color }} /><b>{stepKind(selNode)}: {selNode.name || selNode.id}</b><span className="grow" />{!readOnly ? <button className="x" title="Delete step" onClick={del}><Icon name="trash" size={14} /></button> : null}</div>
           <PropSection title="General">
             <PropRow label="Step ID"><Input value={selNode.id} disabled /></PropRow>
@@ -397,40 +537,124 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
             {a0 ? <PropRow label="System"><Input value={a0.domain.toUpperCase() + ' · ' + a0.type} disabled /></PropRow> : null}
             {selNode.type === 'script' ? <PropRow label="Script"><Select value={selNode.ref || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => updNode({ ref: v })} options={(scripts.data ? scripts.data.items : []).map((x) => ({ value: x.code, label: x.code + ' · ' + x.name }))} /></PropRow> : null}
             {selNode.type === 'event' ? <PropRow label="Event"><Input list={'ev' + id} value={selNode.ref || ''} disabled={readOnly} onValue={(v) => updNode({ ref: v })} /><datalist id={'ev' + id}>{(events.data ? events.data.items : []).map((e: any) => <option key={e.code} value={e.code}>{e.name}</option>)}</datalist></PropRow> : null}
+            {selNode.type === 'decision' ? <PropRow label="Decision table"><Select value={selNode.ref || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => updNode({ ref: v })} options={(decisions.data ? decisions.data.items : []).map((x) => ({ value: x.code, label: x.code + ' · ' + x.name }))} /></PropRow> : null}
+            {selNode.type === 'task' ? <>
+              <PropRow label="Task kind"><Select value={selNode.kind || 'approval'} disabled={readOnly} onValue={(v) => updNode({ kind: v, ref: v === 'activity' ? selNode.ref : undefined })} options={[{ value: 'approval', label: 'Approval (approve / reject)' }, { value: 'manual', label: 'Manual work (confirm done)' }, { value: 'activity', label: 'Execute a Business Activity' }]} /></PropRow>
+              {selNode.kind === 'activity' ? <PropRow label="Activity"><Select value={selNode.ref || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => updNode({ ref: v })} options={(activities.data ? activities.data.items : []).map((x) => ({ value: x.code, label: x.code + ' · ' + x.name }))} /></PropRow> : null}
+              <PropRow label="Assignee"><Assignee value={selNode.assignee || ''} disabled={readOnly} roles={people.data ? people.data.roles : []} users={people.data ? people.data.users : []} onValue={(v) => updNode({ assignee: v })} /></PropRow>
+              <PropRow label="Task title"><Input value={selNode.title || ''} disabled={readOnly} placeholder={selNode.name || 'Task'} onValue={(v) => updNode({ title: v || undefined })} /></PropRow>
+              <PropRow label="Priority"><Select value={selNode.priority || 'normal'} disabled={readOnly} onValue={(v) => updNode({ priority: v === 'normal' ? undefined : v })} options={[{ value: 'low', label: 'Low' }, { value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }]} /></PropRow>
+            </> : null}
             {selNode.type === 'timer' ? <PropRow label="Duration (ms)"><Input value={String(selNode.duration || 0)} disabled={readOnly} onValue={(v) => updNode({ duration: Number(v.replace(/[^0-9]/g, '')) || 0 })} /></PropRow> : null}
             {a0 && a0.description ? <PropRow label="Description"><span className="dim small">{a0.description}</span></PropRow> : null}
           </PropSection>
-          {selNode.type === 'activity' || selNode.type === 'script' || selNode.type === 'event' ? (
+          {selNode.type === 'activity' || selNode.type === 'script' || selNode.type === 'event' || selNode.type === 'decision' ? (
             <PropSection title="Input / Output Mapping">
               <p className="dim small">What the step receives, built from the workflow's variables. Nothing set: all variables are passed.</p>
               <MapBuilder value={selNode.input} disabled={readOnly} fields={wfFields} addLabel="input" targets={a0 && a0.inputArgs && a0.inputArgs.length ? a0.inputArgs.map((x) => x.name) : undefined} onValue={(v) => updNode({ input: v })} />
               {selNode.type !== 'event' ? <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="(merge into variables)" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow> : null}
             </PropSection>
           ) : null}
-          {selNode.type === 'assign' ? <PropSection title="Assignments"><MapBuilder value={selNode.assign} disabled={readOnly} fields={wfFields} addLabel="variable" onValue={(v) => updNode({ assign: v || {} })} /></PropSection> : null}
-          {selNode.type === 'activity' || selNode.type === 'script' ? (
-            <PropSection title="Execution">
-              <PropRow label="Retries (0-10)"><Input value={String(selNode.retries || 0)} disabled={readOnly} onValue={(v) => updNode({ retries: Math.min(10, Number(v.replace(/[^0-9]/g, '')) || 0) })} /></PropRow>
-              <PropRow label="On error"><Select value={selNode.onError || 'fail'} disabled={readOnly} onValue={(v) => updNode({ onError: v === 'fail' ? undefined : v })} options={[{ value: 'fail', label: 'Fail the workflow' }, { value: 'continue', label: 'Continue (sets lastError)' }]} /></PropRow>
+          {selNode.type === 'task' ? (
+            <PropSection title="Deadline and escalation (SLA)">
+              <p className="dim small">Escalation gives the task, with high priority, to someone else when it is not done in time; at the due time it expires and the workflow goes on (task.status is "expired").</p>
+              <PropRow label="Escalate after (min)"><Input value={selNode.escalateMinutes ? String(selNode.escalateMinutes) : ''} placeholder="no escalation" disabled={readOnly} onValue={(v) => updNode({ escalateMinutes: Number(v.replace(/[^0-9]/g, '')) || undefined, escalateTo: Number(v.replace(/[^0-9]/g, '')) ? selNode.escalateTo : undefined })} /></PropRow>
+              {selNode.escalateMinutes ? <PropRow label="Escalate to"><Assignee value={selNode.escalateTo || ''} disabled={readOnly} roles={people.data ? people.data.roles : []} users={people.data ? people.data.users : []} onValue={(v) => updNode({ escalateTo: v || undefined })} /></PropRow> : null}
+              <PropRow label="Due after (min)"><Input value={selNode.dueMinutes ? String(selNode.dueMinutes) : ''} placeholder="no deadline" disabled={readOnly} onValue={(v) => updNode({ dueMinutes: Number(v.replace(/[^0-9]/g, '')) || undefined })} /></PropRow>
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="task" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
             </PropSection>
           ) : null}
-          {selNode.type === 'activity' || selNode.type === 'script' ? <PropSection title="Simulation result (mock)" open={false}><JsonBox rows={4} value={mocks[selNode.id] || {}} onValue={(v) => setMocks(Object.assign({}, mocks, { [selNode.id]: v }))} /></PropSection> : null}
+          {selNode.type === 'assign' ? <PropSection title="Assignments"><MapBuilder value={selNode.assign} disabled={readOnly} fields={wfFields} addLabel="variable" onValue={(v) => updNode({ assign: v || {} })} /></PropSection> : null}
+          {selNode.type === 'notify' ? (
+            <PropSection title="Message">
+              <p className="dim small">An inbox message in the App Runtime and the IDE. {'{{variable}}'} in the recipients, title and text is replaced by the workflow variable.</p>
+              <PropRow label="Recipients"><Recipients value={selNode.recipients || []} disabled={readOnly} roles={people.data ? people.data.roles : []} users={people.data ? people.data.users : []} onValue={(v) => updNode({ recipients: v })} /></PropRow>
+              <PropRow label="Title"><Input value={selNode.title || ''} disabled={readOnly} placeholder="Order {{order}} approved" onValue={(v) => updNode({ title: v })} /></PropRow>
+              <Field label="Text"><textarea rows={3} value={typeof selNode.body === 'string' ? selNode.body : ''} disabled={readOnly} onChange={(e) => updNode({ body: e.target.value || undefined })} /></Field>
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="(none: number of users told)" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'loop' ? (
+            <PropSection title="Loop">
+              <p className="dim small">The body flow runs the steps of one round and comes back to the loop; the default flow (done) leaves it.</p>
+              <PropRow label="Repeat"><Select value={selNode.mode || 'each'} disabled={readOnly} onValue={(v) => updNode({ mode: v })} options={[{ value: 'each', label: 'For each item of a list' }, { value: 'while', label: 'While a condition holds' }]} /></PropRow>
+              {(selNode.mode || 'each') === 'each' ? <>
+                <Field label="List" hint="An expression giving a list, e.g. vars.lines"><ExprBuilder kind="value" fields={wfFields} value={selNode.items || ''} disabled={readOnly} onValue={(v) => updNode({ items: v })} /></Field>
+                <PropRow label="Item variable"><Input value={selNode.as || ''} placeholder="item" disabled={readOnly} onValue={(v) => updNode({ as: v.replace(/[^A-Za-z0-9_]/g, '') || undefined })} /></PropRow>
+              </> : <Field label="Condition"><ExprBuilder kind="condition" fields={wfFields} value={selNode.condition || ''} disabled={readOnly} onValue={(v) => updNode({ condition: v })} /></Field>}
+              <PropRow label="At most (rounds)"><Input value={selNode.max ? String(selNode.max) : ''} placeholder="1000" disabled={readOnly} onValue={(v) => updNode({ max: Math.min(10000, Number(v.replace(/[^0-9]/g, '')) || 0) || undefined })} /></PropRow>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'http' ? (
+            <PropSection title="HTTP Call">
+              <p className="dim small">Only this computer or the allowed networks, by IP address. The answer is kept as {'{ status, body }'}; an error status fails the step unless allowed.</p>
+              <PropRow label="Method"><Select value={selNode.method || 'GET'} disabled={readOnly} onValue={(v) => updNode({ method: v })} options={['GET', 'POST', 'PUT', 'DELETE']} /></PropRow>
+              <Field label="Address" hint="{{variable}} is replaced, e.g. http://192.168.1.20/api/lots/{{lot}}"><Input value={selNode.url || ''} disabled={readOnly} onValue={(v) => updNode({ url: v })} /></Field>
+              {selNode.method && selNode.method !== 'GET' ? <><div className="dim small">Body (JSON fields from expressions)</div><MapBuilder value={selNode.body as any} disabled={readOnly} fields={wfFields} addLabel="field" onValue={(v) => updNode({ body: v })} /></> : null}
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="http" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
+              <label className="check"><input type="checkbox" checked={!!selNode.acceptErrors} disabled={readOnly} onChange={(e) => updNode({ acceptErrors: e.target.checked || undefined })} />Go on when the service answers with an error status</label>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'ai' ? (
+            <PropSection title="AI Task">
+              <p className="dim small">Asked of the local AI model (Settings › Parameters › AI Gateway); the user the workflow runs for needs ai.use.</p>
+              <Field label="Request"><textarea rows={4} value={selNode.prompt || ''} disabled={readOnly} placeholder="Summarise the order {{order}} in one sentence." onChange={(e) => updNode({ prompt: e.target.value })} /></Field>
+              <Field label="Instructions (optional)"><Input value={selNode.system || ''} disabled={readOnly} placeholder="Answer briefly." onValue={(v) => updNode({ system: v || undefined })} /></Field>
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="answer" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'data' ? (
+            <PropSection title="Data">
+              <p className="dim small">Works on a business table directly, with the permissions of the user the workflow runs for.</p>
+              <PropRow label="Do"><Select value={selNode.op || 'insert'} disabled={readOnly} onValue={(v) => updNode({ op: v })} options={[{ value: 'insert', label: 'Add a row' }, { value: 'update', label: 'Change a row' }, { value: 'delete', label: 'Delete a row' }, { value: 'query', label: 'Find rows' }]} /></PropRow>
+              <PropRow label="Table"><Select value={selNode.table || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => updNode({ table: v })} options={(dataTables.data || []).map((t) => t.name)} /></PropRow>
+              {selNode.op === 'update' || selNode.op === 'delete' ? <Field label="Key of the row" hint="An expression, e.g. vars.order.id"><ExprBuilder kind="value" fields={wfFields} value={selNode.key || ''} disabled={readOnly} onValue={(v) => updNode({ key: v })} /></Field> : null}
+              {selNode.op === 'insert' || selNode.op === 'update' || !selNode.op ? <><div className="dim small">Values</div><MapBuilder value={selNode.values} disabled={readOnly} fields={wfFields} addLabel="column" onValue={(v) => updNode({ values: v || {} })} /></> : null}
+              {selNode.op === 'query' ? <><div className="dim small">Rows where the column equals</div><MapBuilder value={(selNode.filters || []).reduce((o: Record<string, string>, f) => { o[f.column] = f.value; return o; }, {})} disabled={readOnly} fields={wfFields} addLabel="column" onValue={(v) => updNode({ filters: Object.keys(v || {}).map((k) => ({ column: k, value: (v as any)[k] })) })} />
+                <PropRow label="At most"><Input value={selNode.limit ? String(selNode.limit) : ''} placeholder="100" disabled={readOnly} onValue={(v) => updNode({ limit: Number(v.replace(/[^0-9]/g, '')) || undefined })} /></PropRow></> : null}
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="(none)" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'wait' ? (
+            <PropSection title="Wait for Event">
+              <p className="dim small">The workflow waits here until the event arrives (and the condition holds) or the time is up; then the error flow or on error applies.</p>
+              <PropRow label="Event"><Input list={'evw' + id} value={selNode.event || ''} disabled={readOnly} onValue={(v) => updNode({ event: v })} /><datalist id={'evw' + id}>{(events.data ? events.data.items : []).map((e: any) => <option key={e.code} value={e.code}>{e.name}</option>)}</datalist></PropRow>
+              <Field label="Condition (optional)" hint="event.* is the event's data, e.g. event.lot == vars.lot"><ExprBuilder kind="condition" fields={wfFields} value={selNode.condition || ''} disabled={readOnly} onValue={(v) => updNode({ condition: v || undefined })} /></Field>
+              <PropRow label="At most (seconds)"><Input value={String(selNode.timeoutSec || 300)} disabled={readOnly} onValue={(v) => updNode({ timeoutSec: Math.min(86400, Math.max(1, Number(v.replace(/[^0-9]/g, '')) || 300)) })} /></PropRow>
+              <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="event" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'error' ? (
+            <PropSection title="Error End">
+              <p className="dim small">The run ends as failed with this message ({'{{lastError}}'} is the error of the step before).</p>
+              <Field label="Message"><Input value={selNode.message || ''} disabled={readOnly} onValue={(v) => updNode({ message: v })} /></Field>
+            </PropSection>
+          ) : null}
+          {selNode.type === 'activity' || selNode.type === 'script' || selNode.type === 'decision' || selNode.type === 'notify' || selNode.type === 'http' || selNode.type === 'ai' || selNode.type === 'data' || selNode.type === 'wait' ? (
+            <PropSection title="Execution">
+              {selNode.type === 'activity' || selNode.type === 'script' ? <PropRow label="Retries (0-10)"><Input value={String(selNode.retries || 0)} disabled={readOnly} onValue={(v) => updNode({ retries: Math.min(10, Number(v.replace(/[^0-9]/g, '')) || 0) })} /></PropRow> : null}
+              <PropRow label="On error"><Select value={selNode.onError || 'fail'} disabled={readOnly} onValue={(v) => updNode({ onError: v === 'fail' ? undefined : v })} options={[{ value: 'fail', label: 'Fail the workflow' }, { value: 'continue', label: 'Continue (sets lastError)' }, { value: 'path', label: 'Take the error flow (sets lastError)' }]} /></PropRow>
+            </PropSection>
+          ) : null}
+          {['activity', 'script', 'decision', 'task', 'http', 'ai', 'data', 'wait'].indexOf(selNode.type) >= 0 ? <PropSection title="Simulation result (mock)" open={false}><JsonBox rows={4} value={mocks[selNode.id] || {}} onValue={(v) => setMocks(Object.assign({}, mocks, { [selNode.id]: v }))} /></PropSection> : null}
           {a0 ? <Btn small icon="zap" onClick={() => ws.open('activity', a0.id, a0.code, 'zap')}>Open activity</Btn> : null}
-        </>
+          {d0 ? <Btn small icon="table" onClick={() => ws.open('resource', d0.id, d0.code, 'table')}>Open decision table</Btn> : null}
+        </React.Fragment>
       );
     }
     if (selFlow) {
       return (
-        <>
+        <React.Fragment key="workflow">
           <div className="props-title"><Icon name="route" size={18} className="c-blue" /><b>Sequence Flow</b><span className="grow" />{!readOnly ? <button className="x" title="Delete flow" onClick={del}><Icon name="trash" size={14} /></button> : null}</div>
           <PropSection title="General">
             <PropRow label="From"><Input value={selFlow.from} disabled /></PropRow>
             <PropRow label="To"><Input value={selFlow.to} disabled /></PropRow>
             <Field label="Condition" hint="After a Decision step: this path is taken when the condition holds"><ExprBuilder kind="condition" fields={wfFields} value={selFlow.condition || ''} disabled={readOnly || !!selFlow.isDefault} placeholder={selFlow.isDefault ? 'default path' : 'none'} onValue={(v) => updFlow({ condition: v || undefined })} /></Field>
             {selFlow.condition && expr.validate(selFlow.condition) ? <ErrorBox error={expr.validate(selFlow.condition) as string} /> : null}
-            <label className="check"><input type="checkbox" checked={!!selFlow.isDefault} disabled={readOnly} onChange={(e) => updFlow({ isDefault: e.target.checked || undefined, condition: e.target.checked ? undefined : selFlow.condition })} />Default flow (taken when no condition matches)</label>
+            <label className="check"><input type="checkbox" checked={!!selFlow.isDefault} disabled={readOnly} onChange={(e) => updFlow({ isDefault: e.target.checked || undefined, condition: e.target.checked ? undefined : selFlow.condition })} />Default flow (taken when no condition matches; after a loop: leaves the loop)</label>
+            <label className="check"><input type="checkbox" checked={!!selFlow.isError} disabled={readOnly} onChange={(e) => updFlow({ isError: e.target.checked || undefined, isDefault: e.target.checked ? undefined : selFlow.isDefault, condition: e.target.checked ? undefined : selFlow.condition })} />Error flow (taken when the step fails and its on error is "path")</label>
           </PropSection>
-        </>
+        </React.Fragment>
       );
     }
     return (
@@ -472,12 +696,12 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
                 const pth = flowPath(f); if (!pth) return null;
                 const on = visited.has(f.from) && visited.has(f.to);
                 const isSel = sel && sel.kind === 'flow' && sel.id === f.id;
-                const label = f.isDefault ? 'default' : f.condition ? (f.condition.length > 28 ? f.condition.slice(0, 26) + '…' : f.condition) : '';
+                const label = f.isError ? 'error' : f.isDefault ? ((def.nodes.find((x) => x.id === f.from) || { type: '' }).type === 'loop' ? 'done' : 'default') : f.condition ? (f.condition.length > 28 ? f.condition.slice(0, 26) + '…' : f.condition) : '';
                 return (
-                  <g key={f.id} className={'wf-flow' + (isSel ? ' sel' : '') + (on ? ' on' : '') + (f.isDefault ? ' def' : '')} onMouseDown={(e) => { e.stopPropagation(); setSel({ kind: 'flow', id: f.id }); }}>
+                  <g key={f.id} className={'wf-flow' + (isSel ? ' sel' : '') + (on ? ' on' : '') + (f.isDefault ? ' def' : '') + (f.isError ? ' err' : '')} onMouseDown={(e) => { e.stopPropagation(); setSel({ kind: 'flow', id: f.id }); }}>
                     <path d={pth.d} className="hit" />
                     <path d={pth.d} className="line" markerEnd={'url(#' + (on ? 'arrowOn' : 'arrow') + id + ')'} />
-                    {label ? <text x={pth.lx} y={pth.ly} className={'flow-label' + (f.isDefault ? ' def' : '')} textAnchor="middle">{label}</text> : null}
+                    {label ? <text x={pth.lx} y={pth.ly} className={'flow-label' + (f.isDefault ? ' def' : '') + (f.isError ? ' err' : '')} textAnchor="middle">{label}</text> : null}
                   </g>
                 );
               })}
@@ -488,10 +712,10 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
                 const fill = { fill: info.color + '30', stroke: info.color };
                 return (
                   <g key={n.id} className={cls} transform={'translate(' + (n.x || 0) + ',' + (n.y || 0) + ')'} onMouseDown={(e) => onDown(e, n.id)} onMouseUp={(e) => { e.stopPropagation(); onUp(e, n.id); }}>
-                    {n.type === 'start' || n.type === 'end' ? <circle cx={sz.w / 2} cy={sz.h / 2} r={sz.w / 2} className="shape" style={fill} strokeWidth={n.type === 'end' ? 4 : 2.5} filter={'url(#glow' + id + ')'} />
+                    {n.type === 'start' || n.type === 'end' || n.type === 'error' ? <circle cx={sz.w / 2} cy={sz.h / 2} r={sz.w / 2} className="shape" style={fill} strokeWidth={n.type === 'end' || n.type === 'error' ? 4 : 2.5} filter={'url(#glow' + id + ')'} />
                       : n.type === 'exclusive' || n.type === 'parallel' ? <rect x={sz.w / 2 - 21} y={sz.h / 2 - 21} width={42} height={42} transform={'rotate(45 ' + sz.w / 2 + ' ' + sz.h / 2 + ')'} className="shape" style={fill} strokeWidth={2.5} rx={4} filter={'url(#glow' + id + ')'} />
                         : <rect width={sz.w} height={sz.h} rx={10} className="shape" style={fill} strokeWidth={2} filter={'url(#glow' + id + ')'} />}
-                    {n.type === 'start' || n.type === 'end' || n.type === 'exclusive' || n.type === 'parallel' ? (
+                    {n.type === 'start' || n.type === 'end' || n.type === 'error' || n.type === 'exclusive' || n.type === 'parallel' ? (
                       <>
                         <foreignObject x={sz.w / 2 - 10} y={sz.h / 2 - 10} width={20} height={20}><div className="ico" style={{ color: info.color }}><Icon name={n.type === 'parallel' ? 'plus' : n.type === 'exclusive' ? 'x' : info.icon} size={18} /></div></foreignObject>
                         <text x={sz.w / 2} y={sz.h + 16} textAnchor="middle" className="node-label">{n.name || n.id}</text>
@@ -500,10 +724,10 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
                       <>
                         <foreignObject x={10} y={sz.h / 2 - 11} width={22} height={22}><div className="ico" style={{ color: '#fff' }}><Icon name={info.icon} size={20} /></div></foreignObject>
                         <text x={40} y={sz.h / 2 - 3} className="node-title">{(n.name || n.id).length > 17 ? (n.name || n.id).slice(0, 16) + '…' : (n.name || n.id)}</text>
-                        <text x={40} y={sz.h / 2 + 13} className="node-sub">{n.type === 'timer' ? (n.duration || 0) + ' ms' : n.type === 'assign' ? Object.keys(n.assign || {}).length + ' assignment(s)' : n.ref || '(not set)'}</text>
+                        <text x={40} y={sz.h / 2 + 13} className="node-sub">{n.type === 'timer' ? (n.duration || 0) + ' ms' : n.type === 'assign' ? Object.keys(n.assign || {}).length + ' assignment(s)' : n.type === 'task' ? n.assignee || '(not set)' : n.ref || '(not set)'}</text>
                       </>
                     )}
-                    {n.type !== 'end' && !readOnly ? <circle className="port" cx={sz.w + 2} cy={sz.h / 2} r={6} onMouseDown={(e) => onDown(e, n.id, true)} /> : null}
+                    {n.type !== 'end' && n.type !== 'error' && !readOnly ? <circle className="port" cx={sz.w + 2} cy={sz.h / 2} r={6} onMouseDown={(e) => onDown(e, n.id, true)} /> : null}
                   </g>
                 );
               })}

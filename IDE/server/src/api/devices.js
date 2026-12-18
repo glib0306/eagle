@@ -9,6 +9,7 @@ const protocols = require('../cps/protocols');
 const { parseAddress } = require('../cps/adapters/modbus-tcp');
 const { parseAddress: mqttAddress } = require('../cps/adapters/mqtt');
 const { parseAddress: httpAddress } = require('../cps/adapters/http');
+const { parseAddress: s7Address } = require('../cps/adapters/s7');
 const { serialSettings } = require('../cps/adapters/serial');
 const opcua = require('../cps/adapters/opcua');
 const auth = require('../security/auth');
@@ -109,12 +110,17 @@ async function deviceFields(b) {
   if (!protocols.get(o.protocol)) throw badRequest('Unknown protocol');
   if (o.port !== null && (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)) throw badRequest('Port must be 1-65535');
   if (o.unit_id !== null && (!Number.isInteger(o.unit_id) || o.unit_id < 0 || o.unit_id > 255)) throw badRequest('Unit ID must be 0-255');
-  if (['modbus-tcp', 'mqtt', 'http', 'camera', 'opcua'].indexOf(o.protocol) >= 0 && !o.host) throw badRequest(protocols.get(o.protocol).name + ' devices need a host address');
+  if (['modbus-tcp', 'mqtt', 'http', 'camera', 'opcua', 'plc-s7'].indexOf(o.protocol) >= 0 && !o.host) throw badRequest(protocols.get(o.protocol).name + ' devices need a host address');
   const cfg = JSON.parse(o.config);
   if (o.protocol === 'opcua') {
     if (cfg.path !== undefined && !/^[A-Za-z0-9_./-]{0,191}$/.test(String(cfg.path))) throw badRequest('OPC UA endpoint path may contain letters, digits and _ . / -');
     try { new opcua.OpcUaClient(opcua.endpointOf({ host: o.host, port: o.port, config: cfg })); } catch (e) { throw badRequest(e.message); }
   }
+  if (o.protocol === 'plc-s7') {
+    const rack = cfg.rack === undefined || cfg.rack === '' ? 0 : Number(cfg.rack); const slot = cfg.slot === undefined || cfg.slot === '' ? 1 : Number(cfg.slot);
+    if (!Number.isInteger(rack) || rack < 0 || rack > 7 || !Number.isInteger(slot) || slot < 0 || slot > 31) throw badRequest('S7 rack must be 0-7 and slot 0-31');
+  }
+  if (o.protocol === 'serial' && cfg.format !== undefined && require('../cps/adapters/serial').FORMATS.indexOf(cfg.format) < 0) throw badRequest('Serial data format must be values, scale, nmea or scanner');
   if (o.protocol === 'serial' || (o.protocol === 'modbus-rtu' && !o.host)) {
     try { serialSettings(cfg); } catch (e) { throw badRequest(o.protocol === 'modbus-rtu' ? 'Modbus RTU needs a gateway host, or a serial port in its settings: ' + e.message : e.message); }
   }
@@ -203,6 +209,7 @@ async function channelFields(b, device) {
     else if (device.protocol === 'mqtt') mqttAddress(o.address);
     else if (device.protocol === 'http') httpAddress(o.address);
     else if (device.protocol === 'opcua') opcua.parseNodeId(o.address);
+    else if (device.protocol === 'plc-s7') { const a = s7Address(o.address); if (a.readOnly && o.direction === 'out') throw new Error('S7 inputs (I) are read-only: write to outputs (Q), merkers (M) or data blocks'); if (a.bytes < 4 && ['float', 'int32', 'uint32'].indexOf(o.data_type) >= 0) throw new Error('A ' + o.data_type + ' needs a 4-byte D address such as DB1.DBD0 or MD10'); }
     else if (device.protocol === 'camera' && ['online', 'bytes', 'latency', 'changed'].indexOf(String(o.address || '').toLowerCase()) < 0) throw new Error('Camera channel address must be online, bytes, latency or changed');
     else if (device.protocol === 'serial' && !/^[A-Za-z][A-Za-z0-9_.-]{0,31}$/.test(o.address || o.code)) throw new Error('Serial channel address is the name the device prints before the value, such as TEMP');
   } catch (e) { throw badRequest(e.message); }

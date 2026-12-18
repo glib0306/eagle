@@ -26,13 +26,15 @@ function fileList() {
 // ISO 22400-2 KPI definitions of Eagle Engine (CommonJS without require), served as an ES module to the shared
 // interface controls (the ISO 22400 KPI control), so an application computes KPIs alike, also offline.
 const KPI = path.resolve(__dirname, '../src/iso/kpi22400.js');
+const EXPRESSION = path.resolve(__dirname, '../src/ecu/expression.js');
 function serverKpi() {
   return {
     name: 'eagle-server-kpi',
     transform(code: string, id: string) {
-      if (path.resolve(id.split('?')[0]).toLowerCase() !== KPI.toLowerCase()) return null;
+      // Eagle Engine's KPI definitions and expression language (CommonJS without require at load): ES modules here.
+      if ([KPI, EXPRESSION].map((f) => f.toLowerCase()).indexOf(path.resolve(id.split('?')[0]).toLowerCase()) < 0) return null;
       const out = code.replace(/^'use strict';/m, '').replace(/module\.exports\s*=\s*\{([^}]*)\};?/, 'export {$1};');
-      if (out.indexOf('export {') < 0) throw new Error('kpi22400.js: module.exports not found');
+      if (out.indexOf('export {') < 0) throw new Error(id + ': module.exports not found');
       return { code: out, map: null };
     }
   };
@@ -44,7 +46,7 @@ export default defineConfig({
   root: __dirname,
   base: './',
   plugins: [serverKpi(), react(), fileList()],
-  resolve: { alias: { '@shared': path.resolve(__dirname, '../../../shared/web'), '@kpi': KPI } },
+  resolve: { alias: { '@shared': path.resolve(__dirname, '../../../shared/web'), '@kpi': KPI, '@expression': EXPRESSION } },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

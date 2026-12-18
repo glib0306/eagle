@@ -9,29 +9,36 @@ import { copyText } from '@shared/clipboard';
 import { DesignerProps } from './index';
 import { csvCell } from '../lib/text';
 import ExprBuilder, { MapBuilder, TemplateBuilder, ExprField } from '../lib/ExprBuilder';
+import { documentHtml, effectiveLayout, PrintLayout, PRINT_SIZES } from '@shared/docprint';
 
-interface Col { name: string; label?: string; renamedFrom?: string; type: string; length?: number; precision?: number; scale?: number; nullable?: boolean; primary?: boolean; autoIncrement?: boolean; unique?: boolean; default?: any; unsigned?: boolean; formula?: string; defaultExpr?: string }
+interface Col { name: string; label?: string; renamedFrom?: string; type: string; values?: string[]; length?: number; precision?: number; scale?: number; nullable?: boolean; primary?: boolean; autoIncrement?: boolean; unique?: boolean; encrypted?: boolean; default?: any; unsigned?: boolean; formula?: string; defaultExpr?: string; rollup?: Rollup; sequence?: { prefix?: string; pad?: number; period?: string }; fetchFrom?: { column: string; field: string } }
+interface Rollup { table: string; fn: 'sum' | 'count' | 'min' | 'max' | 'avg'; column?: string }
+interface ChildOf { table: string; column: string; label?: string }
 interface StateTransition { name: string; label?: string; from: string[]; to: string; permission?: string; guard?: string; message?: string; set?: Record<string, string> }
-interface States { column: string; initial: string; states: { name: string; label?: string; locked?: boolean }[]; transitions: StateTransition[] }
+interface States { column: string; initial: string; states: { name: string; label?: string; locked?: boolean }[]; transitions: StateTransition[]; amend?: { from: string[]; column?: string; label?: string; permission?: string } }
 interface Ledger { amount: string; balance: { table: string; column: string; keys: { from: string; to: string }[] }; nonNegative?: boolean }
-interface Action { type: 'insert' | 'update' | 'event' | 'activity' | 'notify'; table?: string; key?: Record<string, string>; values?: Record<string, string>; code?: string; payload?: Record<string, string>; input?: Record<string, string>; to?: string[]; title?: string; text?: string }
+interface Action { type: 'insert' | 'update' | 'event' | 'activity' | 'notify'; table?: string; each?: string | { table: string; match: Record<string, string> }; fetch?: Record<string, { table: string; key: Record<string, string> }>; key?: Record<string, string>; values?: Record<string, string>; code?: string; payload?: Record<string, string>; input?: Record<string, string>; to?: string[]; title?: string; text?: string }
 interface Rule { name: string; on: 'insert' | 'update' | 'delete' | 'transition'; transition?: string; when?: string; actions: Action[] }
-interface Tbl { name: string; label?: string; renamedFrom?: string; category?: string; x?: number; y?: number; columns: Col[]; indexes?: { name: string; columns: string[]; unique?: boolean }[]; checks?: { expr: string; message?: string }[]; states?: States; ledger?: Ledger; rules?: Rule[] }
-interface Rel { id: string; from: { table: string; column: string }; to: { table: string; column: string } }
+interface Tbl { name: string; label?: string; renamedFrom?: string; category?: string; junction?: boolean; x?: number; y?: number; columns: Col[]; indexes?: { name: string; columns: string[]; unique?: boolean }[]; checks?: { expr: string; message?: string }[]; retention?: { column: string; days: number }; states?: States; ledger?: Ledger; rules?: Rule[]; childOf?: ChildOf; print?: PrintLayout }
+interface Rel { id: string; from: { table: string; column: string }; to: { table: string; column: string }; kind?: 'many-to-one' | 'one-to-one'; onDelete?: 'restrict' | 'cascade' }
 interface VJoin { table: string; as?: string; type?: 'inner' | 'left'; on: { left: string; right: string }[] }
 interface VCol { name: string; source?: string; fn?: string }
 interface VFilter { source: string; op?: string; value?: any }
 interface View { name: string; label?: string; from: string; as?: string; joins?: VJoin[]; columns: VCol[]; filters?: VFilter[]; key?: string[] }
 interface Model { tables: Tbl[]; relations: Rel[]; views?: View[] }
 
-const TYPES = ['int', 'bigint', 'decimal', 'float', 'varchar', 'text', 'longtext', 'date', 'datetime', 'boolean', 'json'];
+const TYPES = ['int', 'bigint', 'decimal', 'float', 'varchar', 'text', 'longtext', 'date', 'datetime', 'time', 'boolean', 'json', 'enum', 'uuid', 'binary', 'geopoint', 'file', 'signature'];
+const TYPE_HINT: Record<string, string> = { file: 'a document from Documents (its number)', signature: 'a signature drawn in the App Runtime (PNG image)', enum: 'choice list: type the choices, separated by commas', uuid: 'a new row gets a new UUID', binary: 'files or pictures up to 2 MB (base64 in the API)', geopoint: 'latitude, longitude', time: 'time of day or duration (HH:MM:SS)' };
 const CATS: Record<string, string> = { master: '#2f8cff', transaction: '#a065ff', reference: '#22d36b', log: '#ff8a2b' };
 const TW = 230; const ROW = 22; const HEAD = 34;
 
-function typeLabel(c: Col) { return c.type === 'varchar' ? 'VARCHAR(' + (c.length || 255) + ')' : c.type === 'decimal' ? 'DECIMAL(' + (c.precision || 18) + ',' + (c.scale === undefined ? 2 : c.scale) + ')' : c.type.toUpperCase(); }
+function typeLabel(c: Col) { return c.type === 'varchar' ? 'VARCHAR(' + (c.length || 255) + ')' : c.type === 'decimal' ? 'DECIMAL(' + (c.precision || 18) + ',' + (c.scale === undefined ? 2 : c.scale) + ')' : c.type === 'enum' ? 'ENUM(' + (c.values || []).length + ')' : c.type === 'geopoint' ? 'GEO POINT' : c.type.toUpperCase(); }
+const enumValues = (ct: string) => { const m = /^enum\((.*)\)$/i.exec(ct || ''); return m ? m[1].split(/,(?=')/).map((s) => s.replace(/^'|'$/g, '').replace(/''/g, "'")) : []; };
 
 // Model type of a MySQL column type from information_schema (reverse engineering).
-function fromColumnType(ct: string): Partial<Col> {
+function fromColumnType(ct: string, semantic?: string): Partial<Col> {
+  if (semantic === 'uuid' || semantic === 'geopoint' || semantic === 'file' || semantic === 'signature') return { type: semantic };
+  if (/^enum\(/i.test(ct || '')) return { type: 'enum', values: enumValues(ct) };
   const t = String(ct || '').toLowerCase();
   const m = /^(\w+)(?:\((\d+)(?:,(\d+))?\))?/.exec(t) || ['', t];
   const base = m[1]; const unsigned = /unsigned/.test(t) || undefined;
@@ -45,6 +52,8 @@ function fromColumnType(ct: string): Partial<Col> {
   if (base === 'text' || base === 'tinytext') return { type: 'text' };
   if (base === 'date') return { type: 'date' };
   if (base === 'datetime' || base === 'timestamp') return { type: 'datetime' };
+  if (base === 'time') return { type: 'time' };
+  if (/blob$/.test(base) || base === 'binary' || base === 'varbinary') return { type: 'binary' };
   if (base === 'json') return { type: 'json' };
   return { type: 'text' };
 }
@@ -59,7 +68,9 @@ function validateModel(model: Model): { level: 'error' | 'warn'; text: string }[
     names.add(t.name);
     if (!t.columns.some((c) => c.primary)) out.push({ level: 'error', text: t.name + ' has no primary key' });
     const cn = new Set<string>();
-    t.columns.forEach((c) => { if (cn.has(c.name)) out.push({ level: 'error', text: t.name + ': duplicate column ' + c.name }); cn.add(c.name); if (!/^[a-z][a-z0-9_]*$/.test(c.name)) out.push({ level: 'error', text: t.name + '.' + c.name + ': invalid column name' }); });
+    t.columns.forEach((c) => {
+      if (c.type === 'enum') { const v = c.values || []; if (!v.length || v.some((x) => !x.trim())) out.push({ level: 'error', text: t.name + '.' + c.name + ': type the choices of the list, separated by commas (no empty choice)' }); else if (new Set(v.map((x) => x.toLowerCase())).size !== v.length) out.push({ level: 'error', text: t.name + '.' + c.name + ': the choices must be different' }); }
+      if (cn.has(c.name)) out.push({ level: 'error', text: t.name + ': duplicate column ' + c.name }); cn.add(c.name); if (!/^[a-z][a-z0-9_]*$/.test(c.name)) out.push({ level: 'error', text: t.name + '.' + c.name + ': invalid column name' }); });
     (t.indexes || []).forEach((ix) => ix.columns.forEach((c) => { if (!cn.has(c)) out.push({ level: 'error', text: t.name + ': index ' + ix.name + ' uses missing column ' + c }); }));
   });
   model.relations.forEach((r) => {
@@ -71,6 +82,41 @@ function validateModel(model: Model): { level: 'error' | 'warn'; text: string }[
     if (!bc.primary && !bc.unique) out.push({ level: 'warn', text: 'Relation ' + label + ': target is not a primary or unique key' });
   });
   return out;
+}
+
+// Every apply of this data model (DB-001.5): when, by whom, what ran, the backup taken first, the outcome. "Back to
+// version n" puts that version of the model into the editor; saved and applied, BizDB follows it as far as it can
+// without losing data (columns and tables that came later are kept, and listed in the plan's warnings).
+interface Migration { id: number; version: number; status: 'applied' | 'failed' | 'unchanged'; statements: string[]; changes: { table?: string; column?: string; view?: string; change: string }[]; warnings: string[]; error: string | null; backup: string | null; username: string | null; durationMs: number; at: string }
+function MigrationHistory({ res, readOnly, onRestore }: { res: { id: number; code: string; version: number }; readOnly: boolean; onRestore(content: any): void }) {
+  const hist = useLoad(() => get<{ items: Migration[] }>('/resources/' + res.id + '/migrations').then((r) => r.items), [res.id, res.version]);
+  const [open, setOpen] = useState<number | null>(null);
+  const back = async (m: Migration) => {
+    if (!window.confirm('Put version ' + m.version + ' of ' + res.code + ' (applied ' + new Date(m.at).toLocaleString() + ') into the editor?\n\nSave and apply it to go back. Nothing is dropped from BizDB: tables and columns added later stay.')) return;
+    const v = await get<{ content: any }>('/resources/' + res.id + '/versions/' + m.version);
+    onRestore(typeof v.content === 'string' ? JSON.parse(v.content) : v.content);
+  };
+  const items = hist.data || [];
+  const lastApplied = items.find((m) => m.status === 'applied');
+  return (
+    <Panel title={'Migration history (' + items.length + ')'} icon="history" className="mb">
+      {hist.error ? <ErrorBox error={hist.error} /> : !items.length ? <div className="dim small">Not applied yet.</div> : (
+        <table className="grid-table migration-history"><thead><tr><th>When</th><th>Version</th><th>By</th><th>Result</th><th>Statements</th><th>Backup first</th><th /></tr></thead>
+          <tbody>{items.map((m) => (
+            <React.Fragment key={m.id}>
+              <tr className="clickable" onClick={() => setOpen(open === m.id ? null : m.id)}>
+                <td>{new Date(m.at).toLocaleString()}</td><td>v{m.version}</td><td>{m.username || '-'}</td>
+                <td className={m.status === 'failed' ? 'c-red' : m.status === 'applied' ? 'c-green' : 'dim'}>{m.status === 'failed' ? 'Stopped: ' + (m.error || '') : m.status === 'applied' ? 'Applied' : 'Nothing to change'}</td>
+                <td>{m.statements.length}</td><td className="mono small">{m.backup || '-'}</td>
+                <td>{!readOnly && m.status === 'applied' && lastApplied && m.id !== lastApplied.id && m.version !== res.version ? <Btn small icon="undo" onClick={(e) => { e.stopPropagation(); back(m).catch((x) => alert(errorText(x))); }}>Back to v{m.version}</Btn> : null}</td>
+              </tr>
+              {open === m.id ? <tr><td colSpan={7}>{m.changes.length ? <ul className="small">{m.changes.map((c, i) => <li key={i}><span className="mono">{c.view ? 'view ' + c.view : (c.table || '') + (c.column ? '.' + c.column : '')}</span> {c.change}</li>)}</ul> : null}
+                {m.statements.length ? <pre className="code-view">{m.statements.join('\n\n')}</pre> : <div className="dim small">No statement ran.</div>}</td></tr> : null}
+            </React.Fragment>
+          ))}</tbody></table>
+      )}
+    </Panel>
+  );
 }
 
 const ZW = 0.1;
@@ -307,6 +353,7 @@ export default function DataModeler({ res, content, setContent, readOnly, regist
       ) : null}
       {tab === 'apply' ? (
         <div className="pad scroll">
+          <MigrationHistory res={res} readOnly={readOnly} onRestore={(c) => { setContent(c); setTab('diagram'); ws.log('info', res.code, 'An earlier version of the model is in the editor: save it, then apply it'); }} />
           <Panel title="Migration to BizDB" icon="upload" actions={<><Btn small icon="refresh" busy={busy === 'Plan'} onClick={loadPlan}>Check again</Btn><Btn small kind="primary" icon="upload" busy={busy === 'Apply'} disabled={!ws.can('database.manage')} onClick={async () => { if (res.version && (content !== undefined)) { await apply(); } }}>Apply saved version {res.version}</Btn></>}>
             <p className="dim">Applying creates missing <b>app_</b> tables, columns, indexes, relations and views, renames tables and columns you renamed, and changes column types, sizes, defaults and required/optional. A change that could lose values (shorter text, fewer digits, text to number or date, optional to required) is checked against the rows in BizDB first and made only when no value would change; otherwise it is listed below with the reason. Nothing is dropped, and a backup of BizDB is taken before existing rows are changed. {ws.can('database.manage') ? '' : 'You need the database.manage permission to apply.'}</p>
             <p className="dim small">The plan below compares the model in the editor with BizDB; Apply uses the last saved version. Save first if you have unsaved changes.</p>
@@ -348,7 +395,7 @@ function ReverseDialog({ model, onClose, onImport }: { model: Model; onClose(): 
         const d = await get<any>('/data/tables/' + encodeURIComponent(pick[i]));
         const fkCols = new Set((d.foreignKeys || []).map((f: any) => f.column));
         const columns: Col[] = d.columns.map((c: any) => {
-          const col: Col = Object.assign({ name: c.name, type: 'text' }, fromColumnType(c.columnType)) as Col;
+          const col: Col = Object.assign({ name: c.name, type: 'text' }, fromColumnType(c.columnType, c.semantic)) as Col;
           if (c.primary) col.primary = true; if (c.autoIncrement) col.autoIncrement = true; if (c.nullable && !c.primary) col.nullable = true; if (c.unique) col.unique = true;
           if (c.default !== null && c.default !== undefined) col.default = c.default; if (c.label) col.label = c.label;
           return col;
@@ -377,28 +424,83 @@ function ReverseDialog({ model, onClose, onImport }: { model: Model; onClose(): 
   );
 }
 
+// SRS DB-001.3: many-to-one (a foreign key), one-to-one (a unique foreign key), many-to-many (a link table whose
+// primary key is a foreign key to each side) and self-referencing (a table pointing at itself, e.g. a manager).
+type RelMode = 'many-to-one' | 'one-to-one' | 'many-to-many';
+const REL_MODES: { value: RelMode; label: string }[] = [{ value: 'many-to-one', label: 'Many to one' }, { value: 'one-to-one', label: 'One to one' }, { value: 'many-to-many', label: 'Many to many' }];
+
+// The link table of a many-to-many relationship between a and b, with a foreign key to each primary key.
+export function linkTable(model: Model, a: Tbl, b: Tbl): { table: Tbl; relations: Rel[] } | string {
+  const pa = a.columns.filter((c) => c.primary); const pb = b.columns.filter((c) => c.primary);
+  if (pa.length !== 1 || pb.length !== 1) return 'Both tables need a primary key of one column';
+  let name = a.name + '_' + b.name; let n = 2;
+  while (model.tables.some((t) => t.name === name) || (model.views || []).some((v) => v.name === name)) name = a.name + '_' + b.name + n++;
+  const ca = a.name + '_' + pa[0].name; let cb = b.name + '_' + pb[0].name;
+  if (cb === ca) cb = 'related_' + pb[0].name;
+  const keyCol = (nm: string, k: Col): Col => ({ name: nm, type: k.type, length: k.length, unsigned: k.unsigned, primary: true });
+  const last = model.tables[model.tables.length - 1];
+  const table: Tbl = { name, label: (a.label || a.name) + ' – ' + (b.label || b.name), category: 'reference', junction: true, x: last && last.x !== undefined ? last.x + 40 : 40, y: last && last.y !== undefined ? last.y + 40 : 40, columns: [keyCol(ca, pa[0]), keyCol(cb, pb[0])] };
+  const id = Date.now().toString(36);
+  return { table, relations: [
+    { id: 'r' + id + 'a', onDelete: 'cascade', from: { table: name, column: ca }, to: { table: a.name, column: pa[0].name } },
+    { id: 'r' + id + 'b', onDelete: 'cascade', from: { table: name, column: cb }, to: { table: b.name, column: pb[0].name } }
+  ] };
+}
+
 function RelationsTab({ model, readOnly, setModel, initialFrom }: { model: Model; readOnly: boolean; setModel(m: Model): void; initialFrom: string | null }) {
-  const [r, setR] = useState({ table: initialFrom || '', column: '', to: '', target: '' });
+  const [r, setR] = useState({ mode: 'many-to-one' as RelMode, table: initialFrom || '', column: '', to: '', target: '' });
+  const [err, setErr] = useState('');
   const from = model.tables.find((t) => t.name === r.table); const to = model.tables.find((t) => t.name === r.to);
+  const m2m = r.mode === 'many-to-many';
+  const cardinality = (x: Rel) => {
+    const link = model.tables.find((t) => t.name === x.from.table && t.junction);
+    if (link) { const other = model.relations.find((y) => y.from.table === link.name && y.id !== x.id); return 'N : M' + (other ? ' (' + x.to.table + ' – ' + other.to.table + ')' : ''); }
+    return (x.kind === 'one-to-one' ? '1 : 1' : 'N : 1') + (x.from.table === x.to.table ? ' (self)' : '');
+  };
+  const add = () => {
+    setErr('');
+    if (m2m) {
+      if (!from || !to) return;
+      const l = linkTable(model, from, to);
+      if (typeof l === 'string') { setErr(l); return; }
+      setModel(Object.assign({}, model, { tables: model.tables.concat([l.table]), relations: model.relations.concat(l.relations) }));
+    } else {
+      const rel: Rel = { id: 'r' + Date.now().toString(36), from: { table: r.table, column: r.column }, to: { table: r.to, column: r.target } };
+      let tables = model.tables;
+      if (r.mode === 'one-to-one') {
+        rel.kind = 'one-to-one';
+        // One to one: the foreign key column becomes unique.
+        tables = tables.map((t) => (t.name !== r.table ? t : Object.assign({}, t, { columns: t.columns.map((c) => (c.name === r.column && !c.primary ? Object.assign({}, c, { unique: true }) : c)) })));
+      }
+      setModel(Object.assign({}, model, { tables, relations: model.relations.concat([rel]) }));
+    }
+    setR({ mode: r.mode, table: r.table, column: '', to: '', target: '' });
+  };
+  const setOnDelete = (x: Rel, v: string) => setModel(Object.assign({}, model, { relations: model.relations.map((y) => (y.id !== x.id ? y : Object.assign({}, y, { onDelete: v === 'cascade' ? 'cascade' : undefined }))) }));
   return (
     <div className="pad scroll">
-      <table className="grid-table"><thead><tr><th>#</th><th>From (foreign key)</th><th>To (key)</th><th>Cardinality</th><th>Types</th><th /></tr></thead>
+      <table className="grid-table"><thead><tr><th>#</th><th>From (foreign key)</th><th>To (key)</th><th>Cardinality</th><th>When the row it points to is deleted</th><th>Types</th><th /></tr></thead>
         <tbody>{model.relations.map((x, i) => {
           const a = model.tables.find((t) => t.name === x.from.table); const b = model.tables.find((t) => t.name === x.to.table);
           const ac = a && a.columns.find((c) => c.name === x.from.column); const bc = b && b.columns.find((c) => c.name === x.to.column);
-          return <tr key={x.id}><td className="dim">{i + 1}</td><td className="mono">{x.from.table}.{x.from.column}</td><td className="mono">{x.to.table}.{x.to.column}</td><td>N : 1</td><td className="mono dim">{ac ? typeLabel(ac) : '?'} → {bc ? typeLabel(bc) : '?'}</td><td>{!readOnly ? <button className="x" onClick={() => setModel({ tables: model.tables, relations: model.relations.filter((y) => y.id !== x.id) })}><Icon name="trash" size={12} /></button> : null}</td></tr>;
+          return <tr key={x.id} className="rel-row"><td className="dim">{i + 1}</td><td className="mono">{x.from.table}.{x.from.column}</td><td className="mono">{x.to.table}.{x.to.column}</td><td className="rel-card">{cardinality(x)}</td>
+            <td><Select value={x.onDelete || 'restrict'} disabled={readOnly} onValue={(v) => setOnDelete(x, v)} options={[{ value: 'restrict', label: 'Refuse the delete' }, { value: 'cascade', label: 'Delete this row too' }]} /></td>
+            <td className="mono dim">{ac ? typeLabel(ac) : '?'} → {bc ? typeLabel(bc) : '?'}</td><td>{!readOnly ? <button className="x" onClick={() => setModel(Object.assign({}, model, { relations: model.relations.filter((y) => y.id !== x.id) }))}><Icon name="trash" size={12} /></button> : null}</td></tr>;
         })}
-          {!model.relations.length ? <tr><td colSpan={6} className="dim">No relationships.</td></tr> : null}</tbody></table>
+          {!model.relations.length ? <tr><td colSpan={7} className="dim">No relationships.</td></tr> : null}</tbody></table>
       {!readOnly ? (
-        <div className="rel-add mt">
-          <Select value={r.table} onValue={(v) => setR({ table: v, column: '', to: r.to, target: r.target })} placeholder="table" options={model.tables.map((t) => t.name)} />
-          <Select value={r.column} onValue={(v) => setR(Object.assign({}, r, { column: v }))} placeholder="column" options={(from ? from.columns : []).map((c) => c.name)} />
-          <span>→</span>
-          <Select value={r.to} onValue={(v) => setR(Object.assign({}, r, { to: v, target: '' }))} placeholder="table" options={model.tables.filter((t) => t.name !== r.table).map((t) => t.name)} />
-          <Select value={r.target} onValue={(v) => setR(Object.assign({}, r, { target: v }))} placeholder="key" options={(to ? to.columns.filter((c) => c.primary || c.unique) : []).map((c) => c.name)} />
-          <Btn small icon="plus" disabled={!r.table || !r.column || !r.to || !r.target} onClick={() => { setModel({ tables: model.tables, relations: model.relations.concat([{ id: 'r' + Date.now().toString(36), from: { table: r.table, column: r.column }, to: { table: r.to, column: r.target } }]) }); setR({ table: r.table, column: '', to: '', target: '' }); }}>Add relationship</Btn>
+        <div className="rel-add rel-types mt">
+          <Select value={r.mode} onValue={(v) => setR({ mode: v as RelMode, table: r.table, column: '', to: '', target: '' })} options={REL_MODES} />
+          <Select value={r.table} onValue={(v) => setR(Object.assign({}, r, { table: v, column: '' }))} placeholder="table" options={model.tables.filter((t) => !t.junction).map((t) => t.name)} />
+          {!m2m ? <Select value={r.column} onValue={(v) => setR(Object.assign({}, r, { column: v }))} placeholder="column" options={(from ? from.columns : []).map((c) => c.name)} /> : null}
+          <span>{m2m ? '↔' : '→'}</span>
+          <Select value={r.to} onValue={(v) => setR(Object.assign({}, r, { to: v, target: '' }))} placeholder="table" options={model.tables.filter((t) => !t.junction && (!m2m || t.name !== r.table)).map((t) => t.name)} />
+          {!m2m ? <Select value={r.target} onValue={(v) => setR(Object.assign({}, r, { target: v }))} placeholder="key" options={(to ? to.columns.filter((c) => c.primary || c.unique) : []).map((c) => c.name)} /> : null}
+          <Btn small icon="plus" disabled={!r.table || !r.to || (!m2m && (!r.column || !r.target))} onClick={add}>Add relationship</Btn>
         </div>
       ) : null}
+      {!readOnly ? <div className="dim small mt">{m2m ? 'Many to many adds a link table with a key to each table; deleting a row also deletes its links.' : r.mode === 'one-to-one' ? 'One to one makes the foreign key column unique: each row is pointed at once at most.' : 'Pick the same table on both sides for a self-referencing relationship (for example the manager of an employee).'}</div> : null}
+      {err ? <div className="err-text mt">{err}</div> : null}
     </div>
   );
 }
@@ -529,20 +631,28 @@ function TableProps({ t, model, readOnly, upd, setModel, onDelete }: { t: Tbl; m
         <Field label="Name" hint={'BizDB table app_' + t.name + (t.renamedFrom ? ' (renamed from app_' + t.renamedFrom + ', rows kept)' : '')}><Input value={t.name} disabled={readOnly} onValue={(v) => upd({ name: v.toLowerCase().replace(/[^a-z0-9_]/g, '') }, t.name)} /></Field>
         <Field label="Label"><Input value={t.label || ''} disabled={readOnly} onValue={(v) => upd({ label: v })} /></Field>
         <Field label="Category"><Select value={t.category || 'master'} disabled={readOnly} onValue={(v) => upd({ category: v })} options={Object.keys(CATS)} /></Field>
+        <Field label="Keep rows for" hint="Data retention: every night Eagle Engine deletes the rows whose date is older than this (through the table's rules)">
+          <div className="row gap retention">
+            <Select value={t.retention ? t.retention.column : ''} disabled={readOnly} placeholder="always (no retention)" options={t.columns.filter((c) => c.type === 'date' || c.type === 'datetime').map((c) => c.name)}
+              onValue={(v) => upd({ retention: v ? { column: v, days: t.retention ? t.retention.days : 365 } : undefined })} />
+            {t.retention ? <><Input value={String(t.retention.days)} disabled={readOnly} onValue={(v) => upd({ retention: { column: t.retention!.column, days: Math.max(1, Math.floor(Number(v) || 0)) } })} /><span className="dim">days</span></> : null}
+          </div>
+        </Field>
       </div>
       <h4>Columns</h4>
       <table className="grid-table cols">
-        <thead><tr><th>Name</th><th>Type</th><th>Size</th><th title="Primary key">PK</th><th title="Auto increment">AI</th><th title="Nullable">Null</th><th title="Unique">Uq</th><th>Default</th><th /></tr></thead>
+        <thead><tr><th>Name</th><th>Type</th><th>Size</th><th title="Primary key">PK</th><th title="Auto increment">AI</th><th title="Nullable">Null</th><th title="Unique">Uq</th><th title="Encrypted at rest (text columns; cannot be searched or sorted)">Enc</th><th>Default</th><th /></tr></thead>
         <tbody>
           {t.columns.map((c, i) => (
             <tr key={i}>
               <td><Input value={c.name} disabled={readOnly} onValue={(v) => renameCol(i, v.toLowerCase().replace(/[^a-z0-9_]/g, ''))} />{c.renamedFrom ? <small className="dim renamed" title="Applying renames the BizDB column; its values are kept">was {c.renamedFrom}{!readOnly ? <button className="x" title="Not a rename: add a new column instead" onClick={() => { const nc = Object.assign({}, c); delete nc.renamedFrom; upd({ columns: t.columns.map((x, j) => (j === i ? nc : x)) }); }}>×</button> : null}</small> : null}</td>
-              <td><Select value={c.type} disabled={readOnly} onValue={(v) => setCol(i, { type: v })} options={TYPES} /></td>
-              <td>{c.type === 'varchar' ? <Input value={c.length || 255} disabled={readOnly} onValue={(v) => setCol(i, { length: Number(v) || undefined })} /> : c.type === 'decimal' ? <Input value={(c.precision || 18) + ',' + (c.scale === undefined ? 2 : c.scale)} disabled={readOnly} onValue={(v) => { const [p, s] = v.split(','); setCol(i, { precision: Number(p) || undefined, scale: s === undefined || s === '' ? undefined : Number(s) }); }} /> : null}</td>
+              <td title={TYPE_HINT[c.type] || undefined}><Select value={c.type} disabled={readOnly} onValue={(v) => setCol(i, { type: v, values: v === 'enum' ? (c.values || []) : undefined })} options={TYPES} /></td>
+              <td>{c.type === 'enum' ? <Input className="col-choices" placeholder="choices: a, b, c" title="Choices, separated by commas" value={(c.values || []).join(', ')} disabled={readOnly} onValue={(v) => setCol(i, { values: v.split(',').map((x) => x.trim()) })} /> : c.type === 'varchar' ? <Input value={c.length || 255} disabled={readOnly} onValue={(v) => setCol(i, { length: Number(v) || undefined })} /> : c.type === 'decimal' ? <Input value={(c.precision || 18) + ',' + (c.scale === undefined ? 2 : c.scale)} disabled={readOnly} onValue={(v) => { const [p, s] = v.split(','); setCol(i, { precision: Number(p) || undefined, scale: s === undefined || s === '' ? undefined : Number(s) }); }} /> : null}</td>
               <td><input type="checkbox" checked={!!c.primary} disabled={readOnly} onChange={(e) => setCol(i, { primary: e.target.checked, nullable: e.target.checked ? false : c.nullable })} /></td>
               <td><input type="checkbox" checked={!!c.autoIncrement} disabled={readOnly || !c.primary} onChange={(e) => setCol(i, { autoIncrement: e.target.checked })} /></td>
               <td><input type="checkbox" checked={!!c.nullable} disabled={readOnly || !!c.primary} onChange={(e) => setCol(i, { nullable: e.target.checked })} /></td>
-              <td><input type="checkbox" checked={!!c.unique} disabled={readOnly} onChange={(e) => setCol(i, { unique: e.target.checked })} /></td>
+              <td><input type="checkbox" checked={!!c.unique} disabled={readOnly || !!c.encrypted} onChange={(e) => setCol(i, { unique: e.target.checked })} /></td>
+              <td className="col-enc"><input type="checkbox" checked={!!c.encrypted} disabled={readOnly || ['varchar', 'text', 'longtext'].indexOf(c.type) < 0 || !!c.primary || !!c.unique} title="Stored encrypted (AES-256-GCM, keys in Administer › Sessions & Security)" onChange={(e) => setCol(i, { encrypted: e.target.checked || undefined, default: e.target.checked ? undefined : c.default })} /></td>
               <td><Input value={c.default === undefined || c.default === null ? '' : String(c.default)} disabled={readOnly} onValue={(v) => setCol(i, { default: v === '' ? undefined : v })} /></td>
               <td className="nowrap">{!readOnly ? <><button className="x" onClick={() => moveCol(i, -1)}>↑</button><button className="x" onClick={() => moveCol(i, 1)}>↓</button><button className="x" onClick={() => upd({ columns: t.columns.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button></> : null}</td>
             </tr>
@@ -552,7 +662,7 @@ function TableProps({ t, model, readOnly, upd, setModel, onDelete }: { t: Tbl; m
       {!readOnly ? <Btn small icon="plus" onClick={() => upd({ columns: t.columns.concat([{ name: 'column' + (t.columns.length + 1), type: 'varchar', length: 100, nullable: true }]) })}>Add column</Btn> : null}
       <h4>Relations (foreign keys)</h4>
       {model.relations.filter((r) => r.from.table === t.name || r.to.table === t.name).map((r) => (
-        <div key={r.id} className="list-row"><Icon name="link" size={13} className="c-cyan" /><span className="mono">{r.from.table}.{r.from.column} → {r.to.table}.{r.to.column}</span><span className="grow" />{!readOnly ? <button className="x" onClick={() => setModel({ tables: model.tables, relations: model.relations.filter((x) => x.id !== r.id) })}><Icon name="trash" size={12} /></button> : null}</div>
+        <div key={r.id} className="list-row"><Icon name="link" size={13} className="c-cyan" /><span className="mono">{r.from.table}.{r.from.column} → {r.to.table}.{r.to.column}</span><span className="grow" />{!readOnly ? <button className="x" onClick={() => setModel(Object.assign({}, model, { relations: model.relations.filter((x) => x.id !== r.id) }))}><Icon name="trash" size={12} /></button> : null}</div>
       ))}
       {!readOnly ? (
         <div className="rel-add">
@@ -560,7 +670,7 @@ function TableProps({ t, model, readOnly, upd, setModel, onDelete }: { t: Tbl; m
           <span>→</span>
           <Select value={rel.table} onValue={(v) => setRel({ column: rel.column, table: v, target: '' })} placeholder="table" options={model.tables.filter((x) => x.name !== t.name).map((x) => x.name)} />
           <Select value={rel.target} onValue={(v) => setRel(Object.assign({}, rel, { target: v }))} placeholder="key" options={(target ? target.columns.filter((c) => c.primary || c.unique) : []).map((c) => c.name)} />
-          <Btn small icon="plus" disabled={!rel.column || !rel.table || !rel.target} onClick={() => { setModel({ tables: model.tables, relations: model.relations.concat([{ id: 'r' + Date.now().toString(36), from: { table: t.name, column: rel.column }, to: { table: rel.table, column: rel.target } }]) }); setRel({ column: '', table: '', target: '' }); }}>Add</Btn>
+          <Btn small icon="plus" disabled={!rel.column || !rel.table || !rel.target} onClick={() => { setModel(Object.assign({}, model, { relations: model.relations.concat([{ id: 'r' + Date.now().toString(36), from: { table: t.name, column: rel.column }, to: { table: rel.table, column: rel.target } }]) })); setRel({ column: '', table: '', target: '' }); }}>Add</Btn>
         </div>
       ) : null}
       <p className="dim small">A relation column must have the same type as the key it refers to (e.g. int unsigned → int unsigned).</p>
@@ -618,10 +728,19 @@ function BehaviourTab({ model, readOnly, setModel }: { model: Model; readOnly: b
   const userField: ExprField = { path: 'user', label: 'user (who makes the change)', type: 'text' };
   const valueFields = rowFields.concat([userField]);
   const ruleFields = valueFields.concat(t.columns.map((c) => ({ path: 'old.' + c.name, label: c.name + ' before the change', type: fieldType(c) })), S ? [{ path: 'transition', label: 'transition', type: 'text' }] : []);
+  // Lines of this table (a rule action can run once per line: line.<column>) and the rows an action reads first.
+  const lineTables = model.tables.filter((x) => x.childOf && x.childOf.table === t.name);
+  const actionFields = (a: Action): ExprField[] => {
+    const en = typeof a.each === 'object' ? a.each.table : a.each;
+    const lt = en ? model.tables.find((x) => x.name === en) : undefined;
+    const lf = lt ? lt.columns.map((c) => ({ path: 'line.' + c.name, label: 'line ' + c.name, type: fieldType(c) })) : [];
+    const ff = Object.keys(a.fetch || {}).reduce((out: ExprField[], n) => { const ft = model.tables.find((x) => x.name === a.fetch![n].table); return out.concat(ft ? ft.columns.map((c) => ({ path: n + '.' + c.name, label: n + ' ' + c.name, type: fieldType(c) })) : []); }, []);
+    return ruleFields.concat(lf, ff);
+  };
   const colsOf = (name?: string) => { const x = model.tables.find((y) => y.name === name); return x ? x.columns.map((c) => c.name) : []; };
   const argsOf = (code?: string) => { const a = (acts.data || []).find((x) => x.code === code); return a && a.inputArgs && a.inputArgs.length ? a.inputArgs.map((x) => x.name) : undefined; };
   const pick = (list: { code: string; name?: string }[], cur?: string) => (cur && !list.some((x) => x.code === cur) ? [{ value: cur, label: cur }] : []).concat(list.map((x) => ({ value: x.code, label: x.name && x.name !== x.code ? x.code + ' · ' + x.name : x.code })));
-  const count = (x: Tbl) => x.columns.filter((c) => c.formula !== undefined || c.defaultExpr !== undefined).length + (x.checks || []).length + (x.states ? 1 : 0) + (x.ledger ? 1 : 0) + (x.rules || []).length;
+  const count = (x: Tbl) => x.columns.filter((c) => c.formula !== undefined || c.defaultExpr !== undefined || !!c.rollup).length + (x.childOf ? 1 : 0) + (x.checks || []).length + (x.states ? 1 : 0) + (x.ledger ? 1 : 0) + (x.rules || []).length;
   return (
     <div className="behaviour">
       <aside className="behaviour-list">
@@ -630,11 +749,13 @@ function BehaviourTab({ model, readOnly, setModel }: { model: Model; readOnly: b
       <div className="pad scroll grow">
         <p className="dim small">Eagle Engine enforces what you declare here on every change to <b>app_{t.name}</b>, from applications, offline devices, scripts, activities and the data browser, once the model is applied. Build values and conditions from blocks: the table's columns, the user, numbers, texts, calculations and functions such as round, today, days between and add days (⋯ on a block changes it).</p>
         <Panel title="Computed values" icon="code">
-          <table className="grid-table edit"><thead><tr><th>Column</th><th>Formula (computed on every save; read-only)</th><th>Default when empty (on insert)</th></tr></thead>
+          <table className="grid-table edit"><thead><tr><th>Column</th><th>Formula (computed on every save; read-only)</th><th>Default when empty (on insert)</th><th>Number or copy (on insert)</th></tr></thead>
             <tbody>{t.columns.filter((c) => !c.primary).map((c) => <tr key={c.name}><td className="mono">{c.name}</td>
-              <td><ExprInput fields={valueFields} value={c.formula} disabled={ro || !!S && S.column === c.name} placeholder="none" onValue={(v) => setCol(c.name, { formula: v || undefined, defaultExpr: v ? undefined : c.defaultExpr })} /></td>
-              <td><ExprInput fields={valueFields} value={c.defaultExpr} disabled={ro || c.formula !== undefined} placeholder="none" onValue={(v) => setCol(c.name, { defaultExpr: v || undefined })} /></td></tr>)}</tbody></table>
+              <td><ExprInput fields={valueFields} value={c.formula} disabled={ro || !!S && S.column === c.name || !!c.rollup} placeholder={c.rollup ? 'total from lines' : 'none'} onValue={(v) => setCol(c.name, { formula: v || undefined, defaultExpr: v ? undefined : c.defaultExpr })} /></td>
+              <td><ExprInput fields={valueFields} value={c.defaultExpr} disabled={ro || c.formula !== undefined || !!c.rollup} placeholder={c.rollup ? 'total from lines' : 'none'} onValue={(v) => setCol(c.name, { defaultExpr: v || undefined })} /></td>
+              <td><ValueSource c={c} t={t} model={model} ro={ro} setCol={setCol} /></td></tr>)}</tbody></table>
         </Panel>
+        <LinesPanel model={model} t={t} ro={ro} setModel={setModel} upd={upd} drop={drop} setCol={setCol} />
         <Panel title={'Checks (' + (t.checks || []).length + ')'} icon="checkCircle" actions={!ro ? <Btn small icon="plus" onClick={() => upd({ checks: (t.checks || []).concat([{ expr: '', message: '' }]) })}>Add check</Btn> : null}>
           <table className="grid-table edit"><thead><tr><th>Every saved row must pass</th><th>Message when it does not</th><th /></tr></thead>
             <tbody>{(t.checks || []).map((k, i) => <tr key={i}>
@@ -668,8 +789,19 @@ function BehaviourTab({ model, readOnly, setModel }: { model: Model; readOnly: b
                 <td><MapBuilder value={x.set} disabled={ro} fields={valueFields} targets={t.columns.filter((c) => !c.primary && c.name !== S.column).map((c) => c.name)} addLabel="set a column" onValue={(v) => set({ set: v })} /></td>
                 <td>{!ro ? <button className="x" onClick={() => updS({ transitions: S.transitions.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button> : null}</td></tr>; })}</tbody></table>
             {!ro ? <Btn small icon="plus" onClick={() => updS({ transitions: S.transitions.concat([{ name: 'move' + (S.transitions.length + 1), from: [S.initial], to: S.initial }]) })}>Add transition</Btn> : null}
+            <h4 className="amend-head">Amend <Toggle value={!!S.amend} disabled={ro} onValue={(v) => { if (!v) updS({ amend: undefined }); else { const c = stateNames.find((n) => /cancel/.test(n)) || stateNames.filter((n) => n !== S.initial).slice(-1)[0] || S.initial; const ac = t.columns.find((x) => /amended_from|amend/.test(x.name)); updS({ amend: { from: [c], column: ac ? ac.name : undefined } }); } }} /></h4>
+            {S.amend ? <div className="amend-cfg">
+              <p className="dim small">A document in these states gets an Amend button: Eagle Engine copies it, with its lines, into a new row in the state {S.initial}. A text key gets the next free suffix (SO-7 → SO-7-1).</p>
+              <div className="form-grid">
+                <Field label="Can be amended in"><div className="chips">{stateNames.map((n) => <label key={n} className={'chip-check' + (S.amend!.from.indexOf(n) >= 0 ? ' on' : '')}><input type="checkbox" disabled={ro} checked={S.amend!.from.indexOf(n) >= 0} onChange={(e) => updS({ amend: Object.assign({}, S.amend!, { from: e.target.checked ? S.amend!.from.concat([n]) : S.amend!.from.filter((y) => y !== n) }) })} />{n}</label>)}</div></Field>
+                <Field label="Column that names the original" hint="optional"><Select value={S.amend.column || ''} disabled={ro} onValue={(v) => updS({ amend: Object.assign({}, S.amend!, { column: v || undefined }) })} options={[{ value: '', label: '(none)' }].concat(t.columns.filter((c) => !c.primary && c.formula === undefined && !c.rollup && c.name !== S.column).map((c) => ({ value: c.name, label: c.name })))} /></Field>
+                <Field label="Button label"><Input value={S.amend.label || ''} disabled={ro} placeholder="Amend" onValue={(v) => updS({ amend: Object.assign({}, S.amend!, { label: v || undefined }) })} /></Field>
+                <Field label="Permission"><Select value={S.amend.permission || ''} disabled={ro} onValue={(v) => updS({ amend: Object.assign({}, S.amend!, { permission: v || undefined }) })} options={[{ value: '', label: '(anyone who may create)' }].concat(pick(perms.data || [], S.amend.permission))} /></Field>
+              </div>
+            </div> : null}
           </> : <div className="dim">The rows of this table have no life cycle.{L ? ' (A ledger cannot have states.)' : ''}</div>}
         </Panel>
+        <PrintPanel model={model} t={t} ro={ro} upd={upd} drop={drop} />
         <Panel title="Ledger" icon="list" actions={<Toggle value={!!L} disabled={ro || !!S} onValue={(v) => { if (!v) drop('ledger'); else { const a = t.columns.find((c) => NUMERIC.indexOf(c.type) >= 0 && !c.primary); upd({ ledger: { amount: a ? a.name : '', balance: { table: '', column: '', keys: [] }, nonNegative: false } }); } }} />}>
           {L ? <>
             <p className="dim small">Each row is a posting: it is never changed or deleted (a correction is another posting), and its amount is added to the balance row of its keys in the same transaction. The balance column can only change through postings.</p>
@@ -702,8 +834,13 @@ function BehaviourTab({ model, readOnly, setModel }: { model: Model; readOnly: b
             {r.actions.map((a, k) => <div key={k} className="rule-action">
               <Select value={a.type} disabled={ro} onValue={(v) => updA(i, k, { type: v as Action['type'] })} options={ACTIONS} />
               {a.type === 'insert' || a.type === 'update' ? <><Select value={a.table || ''} disabled={ro} placeholder="table" onValue={(v) => updA(i, k, { table: v })} options={model.tables.map((x) => x.name)} />
-                {a.type === 'update' ? <><small className="dim">the row whose</small><MapBuilder value={a.key} disabled={ro} fields={ruleFields} targets={colsOf(a.table)} addLabel="key column" onValue={(v) => updA(i, k, { key: v })} /></> : null}
-                <small className="dim">{a.type === 'update' ? 'gets' : 'with'}</small><MapBuilder value={a.values} disabled={ro} fields={ruleFields} targets={colsOf(a.table)} addLabel="column" onValue={(v) => updA(i, k, { values: v })} /></> : null}
+                <Select value={typeof a.each === 'object' ? '@' + a.each.table : a.each || ''} disabled={ro} onValue={(v) => updA(i, k, { each: !v ? undefined : v.charAt(0) === '@' ? { table: v.slice(1), match: {} } : v })}
+                  options={[{ value: '', label: 'once' }].concat(lineTables.map((x) => ({ value: x.name, label: 'for each line of ' + x.name })), model.tables.filter((x) => x.name !== t.name).map((x) => ({ value: '@' + x.name, label: 'for each row of ' + x.name })))} />
+                {typeof a.each === 'object' ? <><small className="dim">where</small><MapBuilder value={a.each.match} disabled={ro} fields={ruleFields} targets={colsOf(a.each.table)} addLabel="column"
+                  onValue={(v) => updA(i, k, { each: { table: (a.each as { table: string }).table, match: v || {} } })} /></> : null}
+                <FetchBuilder value={a.fetch} model={model} disabled={ro} fields={actionFields(a)} onValue={(v) => updA(i, k, { fetch: v })} />
+                {a.type === 'update' ? <><small className="dim">the row whose</small><MapBuilder value={a.key} disabled={ro} fields={actionFields(a)} targets={colsOf(a.table)} addLabel="key column" onValue={(v) => updA(i, k, { key: v })} /></> : null}
+                <small className="dim">{a.type === 'update' ? 'gets' : 'with'}</small><MapBuilder value={a.values} disabled={ro} fields={actionFields(a)} targets={colsOf(a.table)} addLabel="column" onValue={(v) => updA(i, k, { values: v })} /></> : null}
               {a.type === 'event' ? <><Select value={a.code || ''} disabled={ro} placeholder="business event" onValue={(v) => updA(i, k, { code: v })} options={pick(events.data || [], a.code)} /><MapBuilder value={a.payload} disabled={ro} fields={ruleFields} addLabel="payload field" onValue={(v) => updA(i, k, { payload: v })} /></> : null}
               {a.type === 'activity' ? <><Select value={a.code || ''} disabled={ro} placeholder="activity" onValue={(v) => updA(i, k, { code: v })} options={pick(acts.data || [], a.code)} /><MapBuilder value={a.input} disabled={ro} fields={ruleFields} targets={argsOf(a.code)} addLabel="input" onValue={(v) => updA(i, k, { input: v })} /></> : null}
               {a.type === 'notify' ? <><Recipients value={a.to || []} disabled={ro} cols={cols} roles={roles.data || []} users={users.data || []} onValue={(v) => updA(i, k, { to: v })} /><TemplateBuilder value={a.title || ''} disabled={ro} fields={ruleFields} placeholder="title" onValue={(v) => updA(i, k, { title: v })} /><TemplateBuilder value={a.text || ''} disabled={ro} fields={ruleFields} placeholder="text" onValue={(v) => updA(i, k, { text: v || undefined })} /></> : null}
@@ -717,8 +854,140 @@ function BehaviourTab({ model, readOnly, setModel }: { model: Model; readOnly: b
     </div>
   );
 }
+// ---------------------------------------------------------------- documents with lines (ERP child tables) and totals
+// A lines table belongs to one document row (an order and its order lines). Eagle Engine saves a document and its lines
+// together, keeps totals of the lines on the document, locks the lines with the document and deletes them with it.
+const FNS = [{ value: 'sum', label: 'sum of' }, { value: 'count', label: 'number of lines' }, { value: 'min', label: 'smallest' }, { value: 'max', label: 'largest' }, { value: 'avg', label: 'average of' }];
+function LinesPanel({ model, t, ro, setModel, upd, drop, setCol }: { model: Model; t: Tbl; ro: boolean; setModel(m: Model): void; upd(p: Partial<Tbl>): void; drop(k: keyof Tbl): void; setCol(name: string, p: Partial<Col>): void }) {
+  const P = t.childOf;
+  const parent = P ? model.tables.find((x) => x.name === P.table) : undefined;
+  const pk = parent ? parent.columns.filter((c) => c.primary) : [];
+  const hasRel = !!(P && parent && pk.length === 1 && model.relations.some((r) => r.from.table === t.name && r.from.column === P.column && r.to.table === parent.name && r.to.column === pk[0].name));
+  const children = model.tables.filter((x) => x.childOf && x.childOf.table === t.name);
+  const candidates = model.tables.filter((x) => x.name !== t.name && !x.childOf && x.columns.filter((c) => c.primary).length === 1);
+  const linkCols = t.columns.filter((c) => !c.primary && c.formula === undefined);
+  // The link column: the one a relation to the document already uses, else a column named after the document.
+  const guessLink = (doc: Tbl) => { const r = model.relations.find((x) => x.from.table === t.name && x.to.table === doc.name); return r ? r.from.column : (linkCols.find((c) => c.name === doc.name + '_id' || c.name === doc.name) || linkCols[0] || { name: '' }).name; };
+  const updP = (p: Partial<ChildOf>) => upd({ childOf: Object.assign({}, P as ChildOf, p) });
+  const addRelation = () => {
+    if (!P || !parent || pk.length !== 1) return;
+    const rel: Rel = { id: 'r' + Date.now().toString(36), from: { table: t.name, column: P.column }, to: { table: parent.name, column: pk[0].name } };
+    // Give the link column the document key's type so the relation is valid.
+    const k = pk[0];
+    const tables = model.tables.map((x) => (x.name !== t.name ? x : Object.assign({}, x, { columns: x.columns.map((c) => (c.name !== P.column ? c : Object.assign({}, c, { type: k.type, length: k.length, unsigned: k.unsigned }))) })));
+    setModel(Object.assign({}, model, { tables, relations: model.relations.concat([rel]) }));
+  };
+  const rollCols = t.columns.filter((c) => !!c.rollup);
+  const freeNum = t.columns.filter((c) => !c.primary && !c.rollup && c.formula === undefined && c.defaultExpr === undefined && NUMERIC.indexOf(c.type) >= 0);
+  // Columns of a lines table a total can use: not its key and not the column that names the document.
+  const colsOfT = (name: string) => { const x = model.tables.find((y) => y.name === name); return x ? x.columns.filter((c) => !c.primary && !(x.childOf && x.childOf.column === c.name)) : []; };
+  return <Panel title="Document lines" icon="list" actions={<Toggle value={!!P} disabled={ro || !!t.ledger || !!children.length || !candidates.length} onValue={(v) => { if (!v) drop('childOf'); else { const d = candidates[0]; upd({ childOf: { table: d.name, column: guessLink(d), label: 'Lines' } }); } }} />}>
+    {P ? <>
+      <p className="dim small">Each row of <b>{t.name}</b> is a line of one <b>{P.table || '…'}</b> document. The document's form edits its lines in a grid and saves them with it in one transaction; when the document is in a locked state its lines are locked too, and deleting the document deletes its lines.</p>
+      <div className="form-grid">
+        <Field label="Lines of the document table"><Select value={P.table} disabled={ro} onValue={(v) => { const d = model.tables.find((x) => x.name === v); updP({ table: v, column: d ? guessLink(d) : P.column }); }} options={candidates.map((x) => x.name)} /></Field>
+        <Field label="Column that names the document" hint={parent && pk.length === 1 ? parent.name + '.' + pk[0].name : undefined}><Select value={P.column} disabled={ro} onValue={(v) => updP({ column: v })} options={linkCols.map((c) => c.name)} /></Field>
+        <Field label="Title of the lines on the form"><Input value={P.label || ''} disabled={ro} placeholder="Lines" onValue={(v) => updP({ label: v || undefined })} /></Field>
+      </div>
+      {parent && P.column && !hasRel ? <div className="warn-box"><Icon name="alert" size={13} /> The lines need the relation {t.name}.{P.column} → {parent.name}.{pk[0] ? pk[0].name : '?'}.{!ro ? <Btn small icon="link" onClick={addRelation}>Add the relation</Btn> : null}</div> : null}
+    </> : <div className="dim">{children.length ? <>This table is a document: <b>{children.map((x) => x.name).join(', ')}</b> hold its lines.</> : t.ledger ? 'A ledger cannot be the lines of a document.' : 'Not the lines of a document. Turn on to make this table hold the lines of another table (an order and its order lines).'}</div>}
+    {children.length ? <>
+      <h4>Totals from the lines (kept by Eagle Engine; read-only on the form)</h4>
+      <table className="grid-table edit"><thead><tr><th>Column</th><th>Is the</th><th>Lines</th><th>Line column</th><th /></tr></thead>
+        <tbody>{rollCols.map((c) => { const R = c.rollup as Rollup; const set = (p: Partial<Rollup>) => { const n: any = Object.assign({}, R, p); if (n.fn === 'count') delete n.column; setCol(c.name, { rollup: n }); }; return <tr key={c.name}>
+          <td className="mono">{c.name}</td>
+          <td><Select value={R.fn} disabled={ro} onValue={(v) => set({ fn: v as Rollup['fn'], column: v === 'count' ? undefined : R.column || (colsOfT(R.table).find((x) => NUMERIC.indexOf(x.type) >= 0) || { name: '' }).name })} options={FNS} /></td>
+          <td><Select value={R.table} disabled={ro} onValue={(v) => set({ table: v, column: R.fn === 'count' ? undefined : '' })} options={children.map((x) => x.name)} /></td>
+          <td>{R.fn === 'count' ? <span className="dim">—</span> : <Select value={R.column || ''} disabled={ro} placeholder="column" onValue={(v) => set({ column: v })} options={colsOfT(R.table).filter((x) => R.fn === 'min' || R.fn === 'max' || NUMERIC.indexOf(x.type) >= 0).map((x) => x.name)} />}</td>
+          <td>{!ro ? <button className="x" title="No longer a total" onClick={() => setCol(c.name, { rollup: undefined })}><Icon name="trash" size={12} /></button> : null}</td></tr>; })}
+          {!rollCols.length ? <tr><td colSpan={5} className="dim">No totals.</td></tr> : null}</tbody></table>
+      {!ro ? <div className="rel-add"><Select value="" disabled={!freeNum.length} placeholder={freeNum.length ? '+ total in column…' : 'add a number column for a total'} onValue={(v) => { if (!v) return; const lt = children[0]; const src = colsOfT(lt.name).find((x) => NUMERIC.indexOf(x.type) >= 0); setCol(v, { rollup: src ? { table: lt.name, fn: 'sum', column: src.name } : { table: lt.name, fn: 'count' } }); }} options={[{ value: '', label: freeNum.length ? '+ total in column…' : 'add a number column for a total' }].concat(freeNum.map((c) => ({ value: c.name, label: c.name })))} /></div> : null}
+    </> : null}
+  </Panel>;
+}
+// ---------------------------------------------------------------- numbers and fetched values of a column
+// A new row gets the next number of the column's sequence (SO-00001), or a value copied from the row a reference
+// column points to (ERPNext fetch from: a line's rate from its item's price).
+function ValueSource({ c, t, model, ro, setCol }: { c: Col; t: Tbl; model: Model; ro: boolean; setCol(name: string, p: Partial<Col>): void }) {
+  const refs = model.relations.filter((r) => r.from.table === t.name && r.from.column !== c.name);
+  const mode = c.sequence ? 'sequence' : c.fetchFrom ? 'fetch' : '';
+  const blocked = c.primary || c.formula !== undefined || !!c.rollup;
+  const opts = [{ value: '', label: 'as entered' }].concat(c.type === 'varchar' && c.defaultExpr === undefined ? [{ value: 'sequence', label: 'next number' }] : [], refs.length ? [{ value: 'fetch', label: 'copied from' }] : []);
+  const target = (via?: string) => { const r = refs.find((x) => x.from.column === via); return r ? model.tables.find((x) => x.name === r.to.table) : undefined; };
+  const Q = c.sequence || {}; const F = c.fetchFrom;
+  return <span className="value-source">
+    <Select value={mode} disabled={ro || blocked} onValue={(v) => setCol(c.name, v === 'sequence' ? { sequence: { prefix: c.name.slice(0, 3).toUpperCase() + '-', pad: 5 }, fetchFrom: undefined } : v === 'fetch' ? { fetchFrom: { column: refs[0].from.column, field: '' }, sequence: undefined } : { sequence: undefined, fetchFrom: undefined })} options={opts} />
+    {mode === 'sequence' ? <><Input value={Q.prefix || ''} disabled={ro} placeholder="prefix" onValue={(v) => setCol(c.name, { sequence: Object.assign({}, Q, { prefix: v || undefined }) })} />
+      <Select value={String(Q.pad || 0)} disabled={ro} onValue={(v) => setCol(c.name, { sequence: Object.assign({}, Q, { pad: Number(v) || undefined }) })} options={['0', '3', '4', '5', '6'].map((n) => ({ value: n, label: n === '0' ? 'no zeros' : n + ' digits' }))} />
+      <Select value={Q.period || ''} disabled={ro} onValue={(v) => setCol(c.name, { sequence: Object.assign({}, Q, { period: v || undefined }) })} options={[{ value: '', label: 'never restarts' }, { value: 'year', label: 'per year' }, { value: 'month', label: 'per month' }, { value: 'day', label: 'per day' }]} />
+      <small className="dim mono">{(Q.prefix || '') + (Q.period === 'year' ? '2026-' : Q.period === 'month' ? '202612-' : Q.period === 'day' ? '20261214-' : '') + (Q.pad ? new Array(Q.pad).join('0') + '1' : '1')}</small></> : null}
+    {mode === 'fetch' && F ? <><Select value={F.column} disabled={ro} onValue={(v) => setCol(c.name, { fetchFrom: { column: v, field: '' } })} options={refs.map((r) => ({ value: r.from.column, label: r.from.column + ' → ' + r.to.table }))} />
+      <Select value={F.field} disabled={ro} placeholder="column" onValue={(v) => setCol(c.name, { fetchFrom: { column: F.column, field: v } })} options={(target(F.column) || { columns: [] as Col[] }).columns.map((x) => x.name)} /></> : null}
+  </span>;
+}
+// Rows a rule action reads before it runs: name -> { table, key }, used as name.<column> in its values.
+function FetchBuilder({ value, model, disabled, fields, onValue }: { value?: Record<string, { table: string; key: Record<string, string> }>; model: Model; disabled?: boolean; fields: ExprField[]; onValue(v: Record<string, { table: string; key: Record<string, string> }> | undefined): void }) {
+  const names = Object.keys(value || {});
+  const put = (n: string, x: { table: string; key: Record<string, string> } | null, rename?: string) => {
+    const o: Record<string, { table: string; key: Record<string, string> }> = {};
+    names.forEach((k) => { if (k === n) { if (x) o[rename || k] = x; } else o[k] = value![k]; });
+    if (!names.length || names.indexOf(n) < 0) { if (x) o[n] = x; }
+    onValue(Object.keys(o).length ? o : undefined);
+  };
+  const keysOf = (table: string) => { const x = model.tables.find((y) => y.name === table); return x ? x.columns.map((c) => c.name) : []; };
+  return <span className="xb-tpl fetch-builder">
+    {names.map((n) => { const F = value![n]; return <span key={n} className="fetch-row"><small className="dim">read</small>
+      <Input className="mono" value={n} disabled={disabled} onValue={(v) => { const nn = v.toLowerCase().replace(/[^a-z0-9_]/g, ''); if (nn && nn !== n && names.indexOf(nn) < 0) put(n, F, nn); }} />
+      <small className="dim">from</small><Select value={F.table} disabled={disabled} onValue={(v) => put(n, { table: v, key: {} })} options={model.tables.map((x) => x.name)} />
+      <small className="dim">where</small><MapBuilder value={F.key} disabled={disabled} fields={fields} targets={keysOf(F.table)} addLabel="key column" onValue={(v) => put(n, { table: F.table, key: v || {} })} />
+      {!disabled ? <button className="x" onClick={() => put(n, null)}><Icon name="trash" size={12} /></button> : null}</span>; })}
+    {!disabled && names.length < 3 ? <button className="xb-add-btn" onClick={() => { let i = 1; while (names.indexOf('row' + i) >= 0) i++; put('row' + i, { table: model.tables[0] ? model.tables[0].name : '', key: {} }); }}>+ read a row</button> : null}
+  </span>;
+}
+
+// ---------------------------------------------------------------- print layout of a document (ERPNext print format)
+// Which fields head the page, which columns of each lines table are printed, the totals, a title and a note; the
+// preview uses sample values. Without a layout a document prints with one made from its columns.
+function Chips({ all, value, disabled, onValue }: { all: string[]; value: string[]; disabled?: boolean; onValue(v: string[]): void }) {
+  return <div className="chips">{all.map((n) => <label key={n} className={'chip-check' + (value.indexOf(n) >= 0 ? ' on' : '')}><input type="checkbox" disabled={disabled} checked={value.indexOf(n) >= 0}
+    onChange={(e) => onValue(all.filter((x) => (x === n ? e.target.checked : value.indexOf(x) >= 0)))} />{n}</label>)}</div>;
+}
+const sampleOf = (c: Col, i: number) => (c.type === 'enum' ? ((c.values || [])[i % Math.max(1, (c.values || []).length)] || '') : c.type === 'time' ? '08:30:00' : c.type === 'uuid' ? '6f1c2a9e-4b7d-4c3e-9a51-0d2e8f7b3c1' + i : c.type === 'geopoint' ? '31.2304,121.4737' : c.type === 'binary' || c.type === 'file' || c.type === 'signature' ? '' : NUMERIC.indexOf(c.type) >= 0 ? (c.type === 'decimal' ? (12.5 * (i + 1)).toFixed(c.scale === undefined ? 2 : c.scale) : (i + 1) * 3) : c.type === 'date' ? '2026-12-14' : c.type === 'datetime' ? '2026-12-14T09:30:00' : c.type === 'boolean' ? 1 : c.name.toUpperCase() + (i ? '-' + (i + 1) : ''));
+const sampleRow = (cols: Col[], i: number) => cols.reduce((r: any, c) => { r[c.name] = sampleOf(c, i); return r; }, {});
+function PrintPanel({ model, t, ro, upd, drop }: { model: Model; t: Tbl; ro: boolean; upd(p: Partial<Tbl>): void; drop(k: keyof Tbl): void }) {
+  const P = t.print;
+  const children = model.tables.filter((x) => x.childOf && x.childOf.table === t.name);
+  const asPrint = (c: Col) => ({ name: c.name, type: c.type, label: c.label, primary: c.primary, autoIncrement: c.autoIncrement, columnType: c.type === 'decimal' ? 'decimal(' + (c.precision || 18) + ',' + (c.scale === undefined ? 2 : c.scale) + ')' : undefined });
+  const input = { layout: P || null, table: t.name, tableLabel: t.label, columns: t.columns.map(asPrint), row: sampleRow(t.columns, 0), totals: t.columns.filter((c) => !!c.rollup).map((c) => c.name),
+    lines: children.map((x) => ({ table: x.name, column: x.childOf!.column, label: x.childOf!.label, columns: x.columns.map(asPrint), rows: [sampleRow(x.columns, 0), sampleRow(x.columns, 1)] })),
+    state: t.states ? { label: (t.states.states.find((s) => s.name === t.states!.initial) || { label: t.states.initial }).label || t.states.initial } : null, brand: 'Company', printedBy: 'user' };
+  const eff = effectiveLayout(input);
+  const updP = (p: Partial<PrintLayout>) => { const n: any = Object.assign({}, P || {}, p); Object.keys(n).forEach((k) => { if (n[k] === undefined || n[k] === '') delete n[k]; }); upd({ print: n }); };
+  const [show, setShow] = useState(false);
+  if (!children.length && !P) return <Panel title="Print layout" icon="report" actions={<Toggle value={false} disabled={ro} onValue={() => upd({ print: { title: eff.title } })} />}><div className="dim">Documents with lines print with a layout made from their columns. Turn on to design how rows of this table print.</div></Panel>;
+  return <Panel title="Print layout" icon="report" actions={<><Btn small icon="eye" onClick={() => setShow(!show)}>{show ? 'Hide preview' : 'Preview'}</Btn><Toggle value={!!P} disabled={ro} onValue={(v) => { if (!v) drop('print'); else upd({ print: { title: eff.title } }); }} /></>}>
+    {!P ? <p className="dim small">Printed with a layout made from the columns: every field on top, the lines with their columns, the totals kept from the lines. Turn on to choose.</p> : <>
+      <div className="form-grid">
+        <Field label="Title" hint="{column} prints the document's value"><Input value={P.title || ''} disabled={ro} placeholder={eff.title} onValue={(v) => updP({ title: v })} /></Field>
+        <Field label="Page size"><Select value={P.size || 'A4'} disabled={ro} onValue={(v) => updP({ size: v === 'A4' ? undefined : v })} options={PRINT_SIZES} /></Field>
+      </div>
+      <h4>Fields at the top</h4>
+      <Chips all={t.columns.map((c) => c.name)} value={P.fields || eff.fields} disabled={ro} onValue={(v) => updP({ fields: v })} />
+      {children.map((x) => <React.Fragment key={x.name}><h4>Columns of {x.childOf!.label || x.name}</h4>
+        <Chips all={x.columns.filter((c) => c.name !== x.childOf!.column).map((c) => c.name)} value={(P.columns && P.columns[x.name]) || eff.columns[x.name] || []} disabled={ro}
+          onValue={(v) => updP({ columns: Object.assign({}, P.columns || {}, { [x.name]: v }) })} /></React.Fragment>)}
+      <h4>Totals</h4>
+      <Chips all={t.columns.filter((c) => NUMERIC.indexOf(c.type) >= 0 && !c.primary).map((c) => c.name)} value={P.totals || eff.totals} disabled={ro} onValue={(v) => updP({ totals: v })} />
+      <Field label="Note at the bottom" hint="{column} prints the document's value"><textarea className="input" rows={2} value={P.note || ''} disabled={ro} onChange={(e) => updP({ note: e.target.value })} /></Field>
+    </>}
+    {show ? <iframe className="print-preview" title="Print preview" srcDoc={documentHtml(input)} /> : null}
+  </Panel>;
+}
 interface TableInfo { name: string; table: string; label: string; approxRows: number }
-interface Described { name: string; columns: { name: string; type: string; columnType: string; nullable: boolean; primary: boolean; autoIncrement: boolean; label: string }[]; primaryKey: string[] }
+interface Described { name: string; columns: { name: string; type: string; columnType: string; nullable: boolean; primary: boolean; autoIncrement: boolean; label: string; semantic?: string }[]; primaryKey: string[] }
+const isBlob = (c: { type: string }) => /blob$|binary$/.test(c.type);
+const b64Size = (v: any) => (typeof v === 'string' && v ? Math.floor(v.replace(/=+$/, '').length * 3 / 4) : 0);
+const byteText = (n: number) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 
 export function DataBrowser({ tables, initialTable }: { tables?: string[]; initialTable?: string }) {
   const ws = useWs();
@@ -778,7 +1047,7 @@ export function DataBrowser({ tables, initialTable }: { tables?: string[]; initi
               <table className="grid-table hover data">
                 <thead><tr>{(desc ? desc.columns : []).map((c) => <th key={c.name} className="clickable" onClick={() => setOrder({ by: c.name, desc: order && order.by === c.name ? !order.desc : false })}>{c.primary ? <Icon name="key" size={11} className="c-yellow" /> : null}{c.name}{order && order.by === c.name ? (order.desc ? ' ↓' : ' ↑') : ''}<small>{c.columnType}</small></th>)}<th /></tr></thead>
                 <tbody>{rows.map((r, i) => (
-                  <tr key={i} onDoubleClick={() => manage && setEdit({ row: r })}>{(desc ? desc.columns : []).map((c) => <td key={c.name} className={r[c.name] === null ? 'null' : ''}>{r[c.name] === null ? 'NULL' : fmtValue(r[c.name])}</td>)}
+                  <tr key={i} onDoubleClick={() => manage && setEdit({ row: r })}>{(desc ? desc.columns : []).map((c) => <td key={c.name} className={r[c.name] === null ? 'null' : ''}>{r[c.name] === null ? 'NULL' : isBlob(c) ? byteText(b64Size(r[c.name])) : fmtValue(r[c.name])}</td>)}
                     <td className="nowrap">{manage ? <><button className="x" title="Edit" onClick={() => setEdit({ row: r })}><Icon name="edit" size={12} /></button><button className="x" title="Delete" onClick={async () => {
                       if (!window.confirm('Delete this row from app_' + table + '?')) return;
                       try { await del('/data/tables/' + table + '/rows', { key: keyOf(r) }); ws.log('success', 'Data', 'Row deleted from ' + table); setN(n + 1); } catch (e: any) { ws.toast(errorText(e), 'error'); }
@@ -806,7 +1075,7 @@ function RowEditor({ desc, row, onClose, onSaved }: { desc: Described; row: any 
       const values: any = {};
       desc.columns.forEach((c) => {
         if (row && c.primary) return;
-        if (!row && c.autoIncrement && v[c.name] === '') return;
+        if (!row && (c.autoIncrement || c.semantic === 'uuid') && v[c.name] === '') return;
         let x: any = v[c.name];
         if (x === '' && c.nullable) x = null;
         else if (['int', 'bigint', 'decimal', 'double', 'float', 'tinyint', 'smallint'].indexOf(c.type) >= 0 && x !== '') x = Number(x);
@@ -823,9 +1092,11 @@ function RowEditor({ desc, row, onClose, onSaved }: { desc: Described; row: any 
     <Modal title={(row ? 'Edit row in ' : 'New row in ') + 'app_' + desc.name} icon="edit" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} onClick={submit}>Save</Btn></>}>
       <div className="form-grid">
         {desc.columns.map((c) => (
-          <Field key={c.name} label={c.name + (c.primary ? ' (key)' : '') + (c.nullable ? '' : ' *')} hint={c.columnType + (c.autoIncrement ? ' · automatic' : '') + (c.label ? ' · ' + c.label : '')}>
-            {c.type === 'tinyint' && /tinyint\(1\)/.test(c.columnType) ? <Toggle value={v[c.name] === '1' || v[c.name] === 'true'} onValue={(b) => setV(Object.assign({}, v, { [c.name]: b ? '1' : '0' }))} disabled={!!row && c.primary} />
-              : <Input type={c.type === 'date' ? 'date' : 'text'} value={c.type === 'date' && v[c.name] ? String(v[c.name]).slice(0, 10) : v[c.name]} disabled={(!!row && c.primary) || (!row && c.autoIncrement)} placeholder={!row && c.autoIncrement ? 'automatic' : c.nullable ? 'empty = NULL' : ''} onValue={(x) => setV(Object.assign({}, v, { [c.name]: x }))} />}
+          <Field key={c.name} label={c.name + (c.primary ? ' (key)' : '') + (c.nullable ? '' : ' *')} hint={(c.semantic || c.columnType) + (c.autoIncrement ? ' · automatic' : '') + (c.label ? ' · ' + c.label : '')}>
+            {enumValues(c.columnType).length ? <Select value={v[c.name]} onValue={(x) => setV(Object.assign({}, v, { [c.name]: x }))} options={(c.nullable ? [{ value: '', label: '(empty)' }] : []).concat(enumValues(c.columnType).map((x) => ({ value: x, label: x })))} />
+              : isBlob(c) ? <span className="row gap"><span className="dim">{byteText(b64Size(v[c.name]))}</span><input type="file" onChange={(e) => { const f = e.target.files && e.target.files[0]; if (!f) return; if (f.size > 2 * 1048576) { setErr('The file is larger than 2 MB'); return; } const rd = new FileReader(); rd.onload = () => { const t = String(rd.result || ''); setV(Object.assign({}, v, { [c.name]: t.slice(t.indexOf(',') + 1) })); }; rd.readAsDataURL(f); }} /></span>
+              : c.type === 'tinyint' && /tinyint\(1\)/.test(c.columnType) ? <Toggle value={v[c.name] === '1' || v[c.name] === 'true'} onValue={(b) => setV(Object.assign({}, v, { [c.name]: b ? '1' : '0' }))} disabled={!!row && c.primary} />
+              : <Input type={c.type === 'date' ? 'date' : c.type === 'time' ? 'time' : 'text'} step={c.type === 'time' ? 1 : undefined} value={c.type === 'date' && v[c.name] ? String(v[c.name]).slice(0, 10) : v[c.name]} disabled={(!!row && c.primary) || (!row && c.autoIncrement)} placeholder={!row && (c.autoIncrement || c.semantic === 'uuid') ? 'automatic' : c.semantic === 'geopoint' ? 'latitude, longitude' : c.nullable ? 'empty = NULL' : ''} onValue={(x) => setV(Object.assign({}, v, { [c.name]: x }))} />}
           </Field>
         ))}
       </div>

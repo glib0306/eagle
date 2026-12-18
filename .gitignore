@@ -25,6 +25,7 @@ QRGenerator/keys/
 IDE/server/config/secrets.json
 IDE/server/config/*.license
 IDE/server/config/my.ini
+IDE/server/config/tls-*
 *.pem
 *.jks
 *.keystore

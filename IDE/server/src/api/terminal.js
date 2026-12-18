@@ -272,7 +272,7 @@ r.post('/tasks', P('tasks.assign'), wrap(async (req, res) => {
   }
   const t = await tasks.create({
     kind: b.kind, title: b.title, description: b.description, activityCode: b.activityCode || null, input: b.input, priority: b.priority,
-    assignee: b.assignee, dueAt: b.dueAt || null, dueMinutes: b.dueMinutes, sourceType: 'user', sourceRef: 'Eagle App Runtime', createdBy: req.user.username
+    assignee: b.assignee, dueAt: b.dueAt || null, dueMinutes: b.dueMinutes, escalateMinutes: b.escalateMinutes, escalateTo: b.escalateTo || null, sourceType: 'user', sourceRef: 'Eagle App Runtime', createdBy: req.user.username
   });
   await audit.change(req, 'task.assign', { resourceType: 'task', resourceId: t.taskNo, details: { kind: t.kind, activity: t.activityCode, assignee: b.assignee } });
   res.status(201).json(t);
@@ -332,6 +332,10 @@ r.post('/messages', wrap(async (req, res) => {
     if (!auth.can(req.user, 'messages.broadcast')) throw new HttpError(403, 'Permission messages.broadcast is required to message a role');
     if (!(await db.one('SELECT id FROM roles WHERE code = ?', [b.role]))) throw badRequest('Unknown role ' + b.role);
     ids = await messages.usersWithRole(b.role);
+  } else if (b.group) {
+    if (!auth.can(req.user, 'messages.broadcast')) throw new HttpError(403, 'Permission messages.broadcast is required to message a user group');
+    if (!(await db.one('SELECT id FROM user_groups WHERE code = ?', [b.group]))) throw badRequest('Unknown user group ' + b.group);
+    ids = await messages.usersInGroup(b.group);
   } else {
     const to = (Array.isArray(b.to) ? b.to : String(b.to || '').split(/[,;\s]+/)).map((x) => String(x).trim()).filter(Boolean).slice(0, 50);
     if (!to.length) throw badRequest('Choose at least one recipient');
@@ -341,7 +345,7 @@ r.post('/messages', wrap(async (req, res) => {
     ids = rows.map((x) => x.id);
   }
   const n = await messages.send(ids, { category: 'notice', title, body: b.body || '', sender: req.user.username, data: b.replyTo ? { replyTo: Number(b.replyTo) } : null });
-  await audit.record(req, 'message.send', { resourceType: 'message', details: { to: b.role ? 'role:' + b.role : b.to, count: n } });
+  await audit.record(req, 'message.send', { resourceType: 'message', details: { to: b.role ? 'role:' + b.role : b.group ? 'group:' + b.group : b.to, count: n } });
   res.status(201).json({ ok: true, sent: n });
 }));
 

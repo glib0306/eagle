@@ -4,7 +4,7 @@
 export const RUNTIME_VERSION = '2.0.0';
 
 // What the Windows or Android shell offers the page (window.eagleShell); absent in a browser.
-export interface Shell { platform: 'windows' | 'android'; print?(html: string): void; saveFile?(name: string, content: string): Promise<boolean> }
+export interface Shell { platform: 'windows' | 'android'; print?(html: string): void; saveFile?(name: string, content: string, base64?: boolean): Promise<boolean> }
 declare global { interface Window { eagleShell?: Shell } }
 
 // eagle-app.json next to index.html in a built exe or web folder: the application it opens and the server it uses.
@@ -70,7 +70,10 @@ export const isOnline = () => online;
 export const isExpired = () => expired;
 export function onConnChange(fn: () => void): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
 function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) { /* listener failed */ } }); }
-function setOnline(v: boolean) { if (v !== online) { online = v; emit(); } }
+// offlineSince counts the times the connection was lost: a response to a request sent before that (still in flight
+// when the network went away) does not make the application online again.
+let offlineSince = 0;
+function setOnline(v: boolean) { if (!v) offlineSince++; if (v !== online) { online = v; emit(); } }
 
 export class ApiError extends Error {
   status: number; details: any; offline: boolean;
@@ -84,6 +87,7 @@ export async function api<T = any>(method: string, path: string, body?: any, tim
   const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs || 30000) : null;
   let r: Response;
+  const sentAt = offlineSince;
   try {
     r = await fetch(base + '/api' + path, {
       method, signal: ctl ? ctl.signal : undefined, cache: 'no-store',
@@ -94,7 +98,7 @@ export async function api<T = any>(method: string, path: string, body?: any, tim
     setOnline(false);
     throw new ApiError(0, 'No connection to the server', null, true);
   } finally { if (timer) clearTimeout(timer); }
-  setOnline(true);
+  if (sentAt === offlineSince && (typeof navigator === 'undefined' || navigator.onLine !== false)) setOnline(true);
   const text = await r.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
@@ -114,8 +118,16 @@ export function errorText(e: any): string {
   return e.message || String(e);
 }
 
-export async function login(username: string, password: string): Promise<Session> {
-  const r = await api<{ user: User; token: string }>('POST', '/auth/login', { username, password, client: 'runtime' });
+// Returns { mfaToken } instead of a session when the user has two-step sign-in on: loginMfa with the app's code follows.
+export async function login(username: string, password: string): Promise<Session | { mfaToken: string }> {
+  const r = await api<{ user: User; token: string; mfaRequired?: boolean; mfaToken?: string }>('POST', '/auth/login', { username, password, client: 'runtime' });
+  if (r.mfaRequired && r.mfaToken) return { mfaToken: r.mfaToken };
+  const s = { token: r.token, user: r.user, server: serverBase() };
+  saveSession(s); expired = false; emit();
+  return s;
+}
+export async function loginMfa(mfaToken: string, code: string): Promise<Session> {
+  const r = await api<{ user: User; token: string }>('POST', '/auth/mfa', { mfaToken, code });
   const s = { token: r.token, user: r.user, server: serverBase() };
   saveSession(s); expired = false; emit();
   return s;

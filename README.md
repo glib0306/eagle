@@ -20,8 +20,10 @@ carries its own Node.js, MySQL, Python, JDK and Android toolchains.
   - **Android Studio projects** (Java) imported and built into APKs offline;
   - **Node.js projects** (Express, Next.js 13, Vite 4, webpack 5, React, three.js, TypeScript) imported from source
     and built offline into a website folder, a desktop exe or a server exe.
-- **Administer:** users and roles, licenses, backups, updates, audit, and ISO standards support (ISO/IEC 27001,
-  ISO 9001, ISO 22400 KPIs, IEC 62264).
+- **Local AI:** Generate App from a description or one of 27 industry templates; an AI assistant and AI workflow
+  steps answered by a model server on the local network; a registry of local models with an inference log.
+- **Administer:** users, roles and user groups, licenses, backups, updates, audit, performance and load tests,
+  offline dependency and code scans, and ISO standards support (ISO/IEC 27001, ISO 9001, ISO 22400 KPIs, IEC 62264).
 - English and Chinese user interface.
 
 ## Repository layout

@@ -8,11 +8,15 @@ import { Icon } from '@shared/icons';
 import { RES_KINDS, kindInfo, useCommands } from '../kinds';
 import { NewDialog, openStudio } from '../App';
 import { ActionCards, ModuleTiles, Timeline, ProgressRows, QuickActions, span } from '../overview';
+import GenerateAppDialog from './GenerateApp';
 
 interface Item { id: number; code: string; name: string; type?: string; version?: number; createdAt?: string; updatedAt?: string }
 interface ProjectDetail extends Project { activities: Item[]; scripts: Item[]; workflows: Item[]; packages: any[] }
 
 const TILE_COLORS: Record<string, string> = { activity: 'blue', script: 'cyan', workflow: 'orange', form: 'purple', page: 'purple', dashboard_res: 'green', report: 'yellow', datamodel: 'green', api: 'cyan', map: 'green', spreadsheet: 'green', ioconfig: 'red', cpsconfig: 'orange', testsuite: 'yellow' };
+
+interface Problem { severity: 'error' | 'warning'; kind: string; code: string; id: number; message: string }
+interface CheckResult { problems: Problem[]; checked: Record<string, number>; errors: number; warnings: number }
 
 export default function ProjectEditor({ id, tab, active }: { id: number; tab: Tab; active: boolean }) {
   const ws = useWs();
@@ -21,12 +25,16 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
   const res = useLoad(() => get<{ items: Resource[] }>('/resources?projectId=' + id), [id]);
   const all = useLoad(() => get<{ items: Project[] }>('/projects'), [id]);
   const execs = useLoad(() => get<{ items: Execution[] }>('/executions?limit=200').then((r) => r.items).catch(() => [] as Execution[]), [id]);
-  const [form, setForm] = useState<{ name: string; description: string; domain: string; version: string } | null>(null);
+  const [form, setForm] = useState<{ name: string; description: string; domain: string; version: string; industry: string } | null>(null);
+  const users = useLoad(() => get<{ items: { username: string; active: boolean }[] }>('/users').then((r) => r.items.filter((u) => u.active).map((u) => u.username)).catch(() => [] as string[]), []);
   const [creating, setCreating] = useState<string | null>(null);
   const [building, setBuilding] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [dup, setDup] = useState(false);
   const [sub, setSub] = useState('overview');
+  const [check, setCheck] = useState<CheckResult | null>(null);
   const { run, busy } = useRun('Project');
-  useEffect(() => { if (data) setForm({ name: data.name, description: data.description || '', domain: data.domain, version: data.version }); }, [data]);
+  useEffect(() => { if (data) setForm({ name: data.name, description: data.description || '', domain: data.domain, version: data.version, industry: data.industry || '' }); }, [data]);
   const dirty = !!(data && form && (form.name !== data.name || form.description !== (data.description || '') || form.domain !== data.domain || form.version !== data.version));
   useEffect(() => { ws.setDirty(key, dirty); }, [dirty, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -36,8 +44,15 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
     ws.log('success', 'Project', p.code + (a === 'deploy' ? ' deployed: its activities, scripts and workflows can now run on Eagle Engine' : ' stopped'));
     reload(); ws.refresh();
   }).then(() => undefined);
+  // Consistency check of every item and its references (missing activities, tables, roles, ...).
+  const runCheck = () => run('Check', async () => {
+    const r = await get<CheckResult>('/projects/' + id + '/check');
+    setCheck(r); setSub('check');
+    r.problems.forEach((p) => ws.log(p.severity === 'error' ? 'error' : 'warn', p.code, p.message));
+    ws.log(r.errors ? 'error' : 'success', 'Project', 'Check: ' + r.errors + ' error(s), ' + r.warnings + ' warning(s)');
+  }).then(() => undefined);
   useSaveKey(active, save);
-  useCommands(key, { save, deploy: () => action('deploy'), validate: () => action('deploy') });
+  useCommands(key, { save, deploy: () => action('deploy'), validate: runCheck });
 
   const manage = ws.can('projects.manage');
   const canPkg = ws.can('packages.manage');
@@ -52,7 +67,7 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
         { icon: 'form', label: 'New Form', disabled: !manage, run: () => newItem('form') },
         { icon: 'db', label: 'Data Model', disabled: !manage, run: () => newItem('datamodel') },
         { icon: 'report', label: 'New Report', disabled: !manage, run: () => newItem('report') },
-        { icon: 'check', label: 'Validate', disabled: !manage, title: 'Deploy validates every workflow and script', run: () => action('deploy') },
+        { icon: 'check', label: 'Check', title: 'Checks every item of the project and what it refers to', run: runCheck },
         { icon: 'rocket', label: 'Deploy', disabled: !manage, run: () => action('deploy') },
         { icon: 'stop', label: 'Stop', disabled: !manage, run: () => action('stop') },
         { icon: 'package', label: 'Build Package', disabled: !canPkg, run: () => setBuilding(true) },
@@ -80,6 +95,7 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
   const okRuns = projectRuns.filter((e) => e.status === 'completed').length;
   const latestPkg = data.packages[0];
   const deployed = data.status === 'deployed';
+  const openProblem = (p: Problem) => ws.open(['activity', 'script', 'workflow'].indexOf(p.kind) >= 0 ? p.kind : 'resource', p.id, p.code, kindInfo(p.kind).icon);
   const openGroup = (kind: string) => { const g = groups.find((x) => x.kind === kind); if (g && g.items.length === 1) ws.open(g.items[0].tab, g.items[0].id, g.items[0].code, kindInfo(kind).icon); else setSub('contents'); };
 
   // Timeline rows: one per kind of design (first created → last changed), then deployment and packages.
@@ -100,6 +116,7 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
       <Btn small icon="check" onClick={() => ws.setProjectId(id)} disabled={ws.projectId === id}>{ws.projectId === id ? 'Current project' : 'Make current'}</Btn>
       <Btn small kind="success" icon="rocket" busy={busy === 'Deploy'} disabled={!manage} onClick={() => action('deploy')}>Deploy</Btn>
       <Btn small icon="stop" busy={busy === 'Stop'} disabled={!manage || !deployed} onClick={() => action('stop')}>Stop</Btn>
+      <Btn small icon="zap" disabled={!manage} title="A data model and an application from a short description" onClick={() => setGenerating(true)}>Generate App</Btn>
       <Btn small icon="package" disabled={!canPkg} onClick={() => setBuilding(true)}>Build package</Btn>
       <Btn small kind="primary" icon="save" disabled={!dirty || !manage} busy={busy === 'Save project'} onClick={save}>Save</Btn>
     </div>
@@ -163,7 +180,7 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
   return (
     <div className="designer">
       {head}
-      <div className="sub-tabs"><Tabs value={sub} onChange={setSub} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'props', label: 'Properties' }, { id: 'contents', label: 'Contents (' + total + ')' }, { id: 'packages', label: 'Packages (' + data.packages.length + ')' }, { id: 'log', label: 'Log' }]} /></div>
+      <div className="sub-tabs"><Tabs value={sub} onChange={setSub} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'props', label: 'Properties' }, { id: 'contents', label: 'Contents (' + total + ')' }, { id: 'packages', label: 'Packages (' + data.packages.length + ')' }, { id: 'check', label: check ? 'Check (' + (check.errors + check.warnings) + ')' : 'Check' }, { id: 'log', label: 'Log' }]} /></div>
       <div className="scroll grow-1">
         {sub === 'overview' ? overview : null}
         {sub === 'props' ? (
@@ -174,9 +191,20 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
                 <Field label="Name"><Input value={form.name} disabled={!manage} onValue={(v) => setForm(Object.assign({}, form, { name: v }))} /></Field>
                 <Field label="Domain"><Select value={form.domain} disabled={!manage} onValue={(v) => setForm(Object.assign({}, form, { domain: v }))} options={DOMAINS} /></Field>
                 <Field label="Version" hint="MAJOR.MINOR.PATCH; packages are built with this version"><Input value={form.version} disabled={!manage} onValue={(v) => setForm(Object.assign({}, form, { version: v }))} /></Field>
+                <Field label="Industry"><Input value={form.industry} disabled={!manage} placeholder="e.g. Manufacturing" onValue={(v) => setForm(Object.assign({}, form, { industry: v }))} /></Field>
+                <Field label="Owner" hint="Responsible for the application; changed at once">
+                  <Select value={data.owner || ''} disabled={!manage} onValue={(v) => run('Owner', async () => { const p = await put<Project>('/projects/' + id + '/owner', { owner: v }); setData(Object.assign({}, data, p)); }, 'Owner changed')} options={(users.data || []).concat(data.owner && (users.data || []).indexOf(data.owner) < 0 ? [data.owner] : [])} />
+                </Field>
                 <Field label="Description" wide><textarea rows={3} value={form.description} disabled={!manage} onChange={(e) => setForm(Object.assign({}, form, { description: e.target.value }))} /></Field>
               </div>
               <div className="row gap">
+                <Btn small icon="copy" disabled={!manage} onClick={() => setDup(true)}>Duplicate</Btn>
+                {data.status === 'archived'
+                  ? <Btn small icon="undo" disabled={!manage} onClick={() => run('Restore', async () => { const p = await post<Project>('/projects/' + id + '/restore'); setData(Object.assign({}, data, p)); ws.refresh(); }, 'Project restored')}>Restore</Btn>
+                  : <Btn small icon="archive" disabled={!manage || data.status === 'deployed'} title={data.status === 'deployed' ? 'Stop the project first' : 'Put the project away: hidden from lists, nothing can be changed or deployed until restored'} onClick={() => {
+                      if (!window.confirm('Archive project ' + data.code + '? It is hidden from the lists and cannot be changed or deployed until it is restored.')) return;
+                      run('Archive', async () => { const p = await post<Project>('/projects/' + id + '/archive'); setData(Object.assign({}, data, p)); ws.refresh(); }, 'Project archived');
+                    }}>Archive</Btn>}
                 <Btn small kind="danger" icon="trash" disabled={!manage} onClick={() => {
                   if (!window.confirm('Delete project ' + data.code + '? Only empty, stopped projects can be deleted.')) return;
                   run('Delete project', async () => { await del('/projects/' + id); ws.close(key); ws.refresh(); if (ws.projectId === id) ws.setProjectId(null); }, 'Project deleted');
@@ -213,6 +241,21 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
             </table>
           </div>
         ) : null}
+        {sub === 'check' ? (
+          <div className="pad">
+            <div className="project-check-bar"><Btn small kind="primary" icon="check" busy={busy === 'Check'} onClick={runCheck}>Check project</Btn>
+              {check ? <span className={check.errors ? 'c-red' : check.warnings ? 'c-yellow' : 'c-green'}>{check.errors + ' error(s), ' + check.warnings + ' warning(s)'}</span> : <span className="dim">Checks every item of the project and what it refers to: activities, scripts, workflows, decision tables, forms, views, data model tables, roles and users.</span>}</div>
+            {check ? (
+              <table className="grid-table hover project-check">
+                <thead><tr><th /><th>Kind</th><th>Item</th><th>Problem</th></tr></thead>
+                <tbody>
+                  {check.problems.map((p, i) => <tr key={i} className="clickable" onClick={() => openProblem(p)}><td><Icon name={p.severity === 'error' ? 'alert' : 'info'} size={14} className={p.severity === 'error' ? 'c-red' : 'c-yellow'} /></td><td>{kindInfo(p.kind).label}</td><td className="mono c-blue">{p.code}</td><td>{p.message}</td></tr>)}
+                  {!check.problems.length ? <tr><td colSpan={4} className="c-green"><Icon name="checkCircle" size={14} /> No problems found</td></tr> : null}
+                </tbody>
+              </table>
+            ) : null}
+          </div>
+        ) : null}
         {sub === 'log' ? (
           <div className="pad">
             <table className="grid-table hover">
@@ -226,6 +269,10 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
         ) : null}
       </div>
       {creating ? <NewDialog initialKind={creating} onClose={() => { setCreating(null); reload(); res.reload(); }} /> : null}
+      {dup ? <PromptDialog title={'Duplicate ' + data.code} submitLabel="Duplicate" onClose={() => setDup(false)}
+        fields={[{ name: 'code', label: 'Code of the copy', value: data.code + '_COPY' }, { name: 'name', label: 'Name', value: data.name + ' (copy)' }, { name: 'suffix', label: 'Suffix of the copied items', value: 'COPY', hint: 'BA_Order becomes BA_Order_COPY; references between the items are renamed too. Data models are shared: the copy uses the same tables.' }]}
+        onSubmit={(v) => run('Duplicate', async () => { const r = await post<{ project: Project; copied: any }>('/projects/' + id + '/duplicate', v); ws.refresh(); ws.open('project', r.project.id, r.project.code, 'folder'); }, 'Project duplicated')} /> : null}
+      {generating ? <GenerateAppDialog projectId={id} onClose={() => setGenerating(false)} onDone={() => { res.reload(); reload(); }} /> : null}
       {building ? <PromptDialog title={'Build package from ' + data.code} submitLabel="Build" onClose={() => setBuilding(false)}
         fields={[{ name: 'name', label: 'Package name', value: data.code }, { name: 'version', label: 'Version', value: data.version, hint: 'Must be higher than every existing version of this package' }, { name: 'deps', label: 'Dependencies (name@range, comma separated)', value: '' }, { name: 'description', label: 'Description', value: data.description || '' }]}
         onSubmit={async (v) => {

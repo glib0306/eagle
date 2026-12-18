@@ -102,6 +102,8 @@ ipcMain.handle('shell:saveFile', async (e, a) => {
   const name = path.basename(String((a && a.name) || 'export.txt'));
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), name) });
   if (r.canceled || !r.filePath) return false;
-  fs.writeFileSync(r.filePath, String((a && a.content) || ''), 'utf8');
+  // base64: a binary file such as an Excel workbook; else text.
+  if (a && a.base64) fs.writeFileSync(r.filePath, Buffer.from(String(a.content || ''), 'base64'));
+  else fs.writeFileSync(r.filePath, String((a && a.content) || ''), 'utf8');
   return true;
 });

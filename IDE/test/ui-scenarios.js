@@ -168,6 +168,114 @@
     await waitFor(() => pane().querySelectorAll('g.wf-node.visited').length >= 3, 20000, 'server path highlighted');
   });
 
+  await step('Decision table: created in the Workflow studio, a rule edited, tested on Eagle Engine, saved; a workflow Business Rule step uses it', async () => {
+    const nav = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Workflow');
+    nav.click();
+    const newBtn = await waitFor(() => Array.from(pane().querySelectorAll('button')).find((b) => b.innerText.trim() === 'New Decision Table'), 8000, 'New Decision Table button');
+    newBtn.click();
+    const modal = await waitFor(() => document.querySelector('.modal'), 5000, 'New dialog');
+    setValue(Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Code').querySelector('input'), 'DT_UiDisc');
+    const proj = Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Project').querySelector('select');
+    const opt = Array.from(proj.options).find((o) => /UiTests/.test(o.text)); if (opt) setValue(proj, opt.value);
+    await sleep(100);
+    button(modal, 'Create').click();
+    await waitFor(() => Array.from(document.querySelectorAll('.etab.on')).some((t) => t.innerText.indexOf('DT_UiDisc') >= 0), 10000, 'decision table tab');
+    const grid = await waitFor(() => pane().querySelector('table.dt-grid'), 10000, 'decision grid');
+    if (grid.querySelectorAll('tbody tr').length !== 2) throw new Error('the new table should start with 2 rules');
+    // Rule 1: amount >= 500 -> "high" (was >= 1000).
+    setValue(grid.querySelector('tbody tr td.dt-in input'), '>= 500');
+    await sleep(200);
+    const side = pane().querySelector('.dt-side');
+    const amountRow = await waitFor(() => Array.from(side.querySelectorAll('.vf-row')).find((r) => /amount/.test(r.innerText)), 5000, 'amount field of the test form');
+    setValue(amountRow.querySelector('input'), '700');
+    await sleep(200);
+    button(side, 'Run').click();
+    await waitFor(() => side.querySelector('.dt-result') && /"high"/.test(side.querySelector('.dt-result').innerText), 10000, 'result "high" from Eagle Engine');
+    const hits = Array.from(pane().querySelectorAll('tr.dt-hit')); if (hits.length !== 1 || !/^1/.test(hits[0].innerText.trim())) throw new Error('hit policy First marks rule 1 only; marked ' + hits.length);
+    button(pane().querySelector('.designer-head'), 'Save').click();
+    await waitFor(() => /v2/.test(pane().querySelector('.designer-head').innerText), 10000, 'decision table saved as v2');
+    // A Business Rule step in a workflow chooses the table.
+    await open('Workflow', 'WF_UiFlow');
+    const n0 = pane().querySelectorAll('g.wf-node').length;
+    button(document.querySelector('.toolbox'), 'Business Rule').click();
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0 + 1, 3000, 'Business Rule step added');
+    const row = await waitFor(() => Array.from(pane().querySelectorAll('.prop-row, .field')).find((r) => /Decision table/.test(r.innerText) && r.querySelector('select')), 5000, 'Decision table property');
+    const sel = row.querySelector('select');
+    setValue(sel, Array.from(sel.options).find((o) => /DT_UiDisc/.test(o.text)).value);
+    await waitFor(() => Array.from(pane().querySelectorAll('button')).some((b) => b.innerText.trim() === 'Open decision table'), 3000, 'Open decision table button');
+    if (!Array.from(pane().querySelectorAll('g.wf-node')).some((g) => /DT_UiDisc/.test(g.textContent))) throw new Error('the step does not show its table');
+    key(document.body, 'z', { ctrlKey: true }); key(document.body, 'z', { ctrlKey: true });
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0, 3000, 'undo removed the step');
+    // An Approval step: a role does it, escalation after 30 minutes to a user, due after 60.
+    button(document.querySelector('.toolbox'), 'Approval').click();
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0 + 1, 3000, 'Approval step added');
+    const prop = (label) => Array.from(pane().querySelectorAll('.prop-row')).find((r) => r.querySelector('span') && r.querySelector('span').innerText.trim() === label);
+    const must = (label) => { const r = prop(label); if (!r) throw new Error('no property row ' + label + '; rows: ' + Array.from(pane().querySelectorAll('.prop-row > span')).map((x) => x.innerText.trim()).join(' | ') + '; sections: ' + Array.from(pane().querySelectorAll('.prop-section')).map((x) => x.querySelector('.prop-section-head').innerText.trim() + (x.classList.contains('open') ? ' (open)' : ' (closed)')).join(' | ')); return r; };
+    const who = (await waitFor(() => prop('Assignee'), 3000, 'Assignee property')).querySelectorAll('select')[1];
+    const roleOpt = Array.from(who.options).find((o) => o.value); if (!roleOpt) throw new Error('no roles to choose');
+    setValue(who, roleOpt.value);
+    await waitFor(() => Array.from(pane().querySelectorAll('g.wf-node')).some((g) => g.textContent.indexOf('role:' + roleOpt.value) >= 0), 3000, 'step shows its role');
+    setValue(must('Escalate after (min)').querySelector('input'), '30');
+    const escTo = await waitFor(() => prop('Escalate to'), 3000, 'Escalate to appears');
+    setValue(escTo.querySelectorAll('select')[0], 'user'); await sleep(100);
+    const userSel = must('Escalate to').querySelectorAll('select')[1];
+    setValue(userSel, Array.from(userSel.options).find((o) => o.value === 'admin').value);
+    setValue(must('Due after (min)').querySelector('input'), '20');
+    button(pane().querySelector('.designer-head'), 'Validate').click();
+    await waitFor(() => /must escalate before it is due/.test(text()), 5000, 'escalation after the due time is reported');
+    for (let i = 0; i < 10 && pane().querySelectorAll('g.wf-node').length !== n0; i++) { key(document.body, 'z', { ctrlKey: true }); await sleep(50); }
+    if (pane().querySelectorAll('g.wf-node').length !== n0) throw new Error('undo did not remove the Approval step');
+  });
+
+  await step('Workflow designer: Loop, Notify and Error End steps from the toolbox; their properties; Validate reports what they still need', async () => {
+    await open('Workflow', 'WF_UiFlow');
+    const n0 = pane().querySelectorAll('g.wf-node').length;
+    const prop = (label) => Array.from(pane().querySelectorAll('.prop-row')).find((r) => r.querySelector('span') && r.querySelector('span').innerText.trim() === label);
+    button(document.querySelector('.toolbox'), 'Loop').click();
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0 + 1, 3000, 'Loop step added');
+    const repeat = await waitFor(() => prop('Repeat'), 3000, 'Repeat property');
+    if (!Array.from(repeat.querySelector('select').options).some((o) => /While a condition holds/.test(o.text))) throw new Error('no while mode');
+    if (!prop('Item variable')) throw new Error('no item variable for a for-each loop');
+    setValue(repeat.querySelector('select'), 'while'); await sleep(150);
+    if (prop('Item variable')) throw new Error('a while loop has no item variable');
+    button(document.querySelector('.toolbox'), 'Notify').click();
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0 + 2, 3000, 'Notify step added');
+    const rec = await waitFor(() => prop('Recipients'), 3000, 'Recipients property');
+    const sels = rec.querySelectorAll('select');
+    const roleOpt = Array.from(sels[1].options).find((o) => o.value); if (!roleOpt) throw new Error('no roles to choose');
+    setValue(sels[1], roleOpt.value); await sleep(100);
+    button(rec, 'Add').click();
+    await waitFor(() => Array.from(rec.querySelectorAll('.chip')).some((c) => c.innerText.indexOf('role:' + roleOpt.value) >= 0), 3000, 'recipient added');
+    button(document.querySelector('.toolbox'), 'Error End').click();
+    await waitFor(() => pane().querySelectorAll('g.wf-node').length === n0 + 3, 3000, 'Error End step added');
+    button(pane().querySelector('.designer-head'), 'Validate').click();
+    await waitFor(() => /a loop needs one body flow and one default flow/.test(text()) && /give the message a title/.test(text()), 8000, 'loop flows and notification title reported');
+    for (let i = 0; i < 20 && pane().querySelectorAll('g.wf-node').length !== n0; i++) { key(document.body, 'z', { ctrlKey: true }); await sleep(50); }
+    if (pane().querySelectorAll('g.wf-node').length !== n0) throw new Error('undo did not remove the new steps');
+  });
+
+  await step('Plugin: created in the Business Script studio, prefix renamed, saved; an activity is made from its handler', async () => {
+    const nav = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Business Script');
+    nav.click();
+    const newBtn = await waitFor(() => Array.from(pane().querySelectorAll('button')).find((b) => b.innerText.trim() === 'New Plugin'), 8000, 'New Plugin button');
+    newBtn.click();
+    const modal = await waitFor(() => document.querySelector('.modal'), 5000, 'New dialog');
+    setValue(Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Code').querySelector('input'), 'PLG_UiHello');
+    const proj = Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Project').querySelector('select');
+    setValue(proj, (await waitFor(() => Array.from(proj.options).find((o) => /UiTests/.test(o.text)), 8000, 'project UiTests')).value);
+    await sleep(100);
+    button(modal, 'Create').click();
+    await waitFor(() => Array.from(document.querySelectorAll('.etab.on')).some((t) => t.innerText.indexOf('PLG_UiHello') >= 0), 10000, 'plugin tab');
+    const side = await waitFor(() => pane().querySelector('.plugin-side'), 10000, 'plugin designer');
+    const prefix = Array.from(side.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Prefix').querySelector('input');
+    setValue(prefix, 'uihello');
+    await waitFor(() => /uihello\.hello/.test(side.innerText), 3000, 'handler renamed with the prefix');
+    button(pane().querySelector('.designer-head'), 'Save').click();
+    await waitFor(() => /v2/.test(pane().querySelector('.designer-head').innerText), 10000, 'plugin saved as v2');
+    button(pane().querySelector('.plugin-head'), 'Make an activity').click();
+    await waitFor(() => Array.from(document.querySelectorAll('.etab.on')).some((t) => t.innerText.indexOf('BA_uihello_hello') >= 0), 10000, 'activity opened');
+  });
+
   await step('Form preview: fill a field, submit, the activity result appears', async () => {
     await open('Business Interface', 'FORM_UiHello');
     button(pane().querySelector('.tabs'), 'Preview (live)').click();
@@ -175,6 +283,51 @@
     setValue(input, 'Ada');
     button(pane().querySelector('.ui-canvas.run'), 'Say hello').click();
     await waitFor(() => /Hello Ada/.test(pane().querySelector('.ui-vars pre').textContent), 20000, 'result Hello Ada');
+  });
+
+  await step('Page behaviour: new components in the toolbox; in the live preview tabs show a control only on its tab, search narrows a table, a change sets a variable, upload and signature fill variables', async () => {
+    await open('Business Interface', 'PG_UiBehave');
+    const tb = await waitFor(() => pane().querySelector('.palette'), 5000, 'component palette');
+    ['Tabs', 'Search', 'Signature', 'File / image upload'].forEach((t) => { if (!Array.from(tb.querySelectorAll('button')).some((b) => b.title === t)) throw new Error('palette lacks ' + t); });
+    button(pane().querySelector('.tabs'), 'Preview (live)').click();
+    const run = await waitFor(() => pane().querySelector('.ui-canvas.run'), 5000, 'live preview');
+    const label = () => Array.from(run.querySelectorAll('.ui-ctl.t-label')).find((x) => /Only on Details/.test(x.innerText));
+    await waitFor(() => run.querySelector('.ctl-tabs button.on'), 5000, 'tabs');
+    if (label()) throw new Error('the Details label shows on the first tab');
+    button(run.querySelector('.ctl-tabs'), 'Details').click();
+    await waitFor(() => label(), 3000, 'label shown on Details');
+    button(run.querySelector('.ctl-tabs'), 'General').click();
+    await waitFor(() => !label(), 3000, 'label hidden again');
+    const rows = () => run.querySelectorAll('.ui-ctl.t-table tbody tr').length;
+    const all = await waitFor(() => rows() > 5 ? rows() : 0, 10000, 'table rows');
+    setValue(run.querySelector('.ctl-search-box input'), '17');
+    await waitFor(() => rows() > 0 && rows() < all && Array.from(run.querySelectorAll('.ui-ctl.t-table tbody tr')).every((r) => /17/.test(r.cells[0].innerText)), 8000, 'search narrows the rows to temp containing 17');
+    await waitFor(() => /"searched": "q=17"/.test(pane().querySelector('.ui-vars pre').textContent), 3000, 'change behaviour set searched');
+    const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'photo.png', { type: 'image/png' }));
+    const fi = run.querySelector('.ctl-upload input[type=file]'); fi.files = dt.files; fi.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => /"name": "photo.png"/.test(pane().querySelector('.ui-vars pre').textContent), 5000, 'upload in the variable');
+    const pad = run.querySelector('.ctl-sig canvas'); const r = pad.getBoundingClientRect();
+    const ev = (type, x, y) => pad.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, clientX: r.left + x, clientY: r.top + y }));
+    ev('pointerdown', 10, 20); for (let i = 1; i < 12; i++) ev('pointermove', 10 + i * 12, 20 + (i % 2 ? 30 : 0)); ev('pointerup', 150, 40);
+    await waitFor(() => /"sign": "iVBORw0KGgo/.test(pane().querySelector('.ui-vars pre').textContent), 5000, 'signature PNG in the variable');
+    return all + ' rows, search kept ' + rows();
+  });
+
+  await step('Reusable components: a component placed twice is drawn on the canvas; in the live preview the second keeps its variables under its prefix', async () => {
+    await open('Business Interface', 'PG_UiComp');
+    await waitFor(() => pane().querySelectorAll('.t-component .comp-inner .t-text').length === 4, 8000, 'the component controls drawn inside both frames');
+    const frame = pane().querySelectorAll('.ui-ctl.t-component')[1];
+    frame.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    pane().querySelector('.ui-canvas-wrap').dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 5, clientY: 5 }));
+    const props = await waitFor(() => { const p = pane().querySelector('.props-panel'); return p && /Variable prefix/.test(p.innerText) ? p : null; }, 5000, 'component properties');
+    const pre = Array.from(props.querySelectorAll('.field')).find((f) => /Variable prefix/.test(f.innerText)).querySelector('input');
+    if (pre.value !== 'ship') throw new Error('prefix shown as ' + pre.value);
+    button(pane().querySelector('.tabs'), 'Preview (live)').click();
+    const run = await waitFor(() => { const r = pane().querySelector('.ui-canvas.run'); return r && r.querySelectorAll('input').length === 4 ? r : null; }, 8000, 'four inputs in the live preview');
+    const inputs = run.querySelectorAll('input');
+    setValue(inputs[0], 'Main St 1');
+    setValue(inputs[2], 'Dock Rd 9');
+    await waitFor(() => { const t = pane().querySelector('.ui-vars pre').textContent.replace(/\s+/g, ' '); return /"street": "Main St 1"/.test(t) && /"ship": \{ "street": "Dock Rd 9"/.test(t); }, 5000, 'street at the top, ship.street under the prefix');
   });
 
   await step('Page designer: template, drag and undo, multi-select styling, phone reflow, save', async () => {
@@ -241,6 +394,175 @@
     await waitFor(() => /Hello Bob/.test(text()), 20000, 'Hello Bob');
   });
 
+  await step('External database: connected from the Database studio, wrong password reported, one table chosen, rows previewed', async () => {
+    const nav = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Database'); nav.click(); await sleep(800);
+    const panel = await waitFor(() => pane().querySelector('.ds-panel'), 5000, 'External databases panel');
+    button(panel, 'Connect a database').click();
+    const modal = await waitFor(() => document.querySelector('.modal'), 5000, 'connect dialog');
+    const field = (label) => Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span') && f.querySelector('span').innerText.trim() === label).querySelector('input');
+    setValue(field('Code'), 'uilegacy'); setValue(field('Name'), 'Legacy parts'); setValue(field('Port'), '3317');
+    setValue(field('Database'), 'ext_ui_legacy'); setValue(field('User'), 'ext_ui_reader'); setValue(field('Password'), 'wrong');
+    await sleep(100);
+    button(modal, 'Try the connection').click();
+    await waitFor(() => modal.querySelector('.ds-msg.c-red') && /Access denied/.test(modal.querySelector('.ds-msg').innerText), 10000, 'wrong password reported');
+    setValue(field('Password'), 'Ui#2026ext'); await sleep(100);
+    button(modal, 'Try the connection').click();
+    await waitFor(() => modal.querySelector('.ds-msg.c-green'), 10000, 'connected');
+    const chip = await waitFor(() => Array.from(modal.querySelectorAll('.ds-chip')).find((c) => c.innerText.trim() === 'parts'), 5000, 'parts table');
+    if (!Array.from(modal.querySelectorAll('.ds-chip')).some((c) => c.innerText.trim() === 'payroll')) throw new Error('payroll should be listed before choosing');
+    chip.querySelector('input').click(); await sleep(100);
+    button(modal, 'Save').click();
+    await waitFor(() => !document.querySelector('.modal'), 10000, 'dialog closed after save');
+    const row = await waitFor(() => Array.from(panel.querySelectorAll('tbody tr')).find((r) => /uilegacy/.test(r.innerText)), 5000, 'source listed');
+    if (!/ext_ui_reader@127\.0\.0\.1:3317\/ext_ui_legacy/.test(row.innerText)) throw new Error('server column: ' + row.innerText);
+    row.click();
+    const tchip = await waitFor(() => Array.from(panel.querySelectorAll('.ds-detail .ds-chip')).find((c) => /parts/.test(c.innerText)), 8000, 'allowed table shown');
+    if (panel.querySelectorAll('.ds-detail .ds-chip').length !== 1) throw new Error('only the chosen table may be shown');
+    tchip.click();
+    await waitFor(() => panel.querySelector('.ds-preview') && /Bearing 6204/.test(panel.querySelector('.ds-preview').innerText) && /ext:uilegacy\.parts · 3 row/.test(panel.querySelector('.ds-preview').innerText), 8000, 'rows previewed');
+  });
+
+  await step('Row access: a user limited to one value of a column in Administer › Users & Personnel; your own cannot be changed', async () => {
+    const rail = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Administer');
+    rail.click();
+    await waitFor(() => pane() && pane().querySelector('.hub.sectioned > .tabs.vertical'), 8000, 'Administer section menu');
+    const sec = Array.from(pane().querySelectorAll('.hub.sectioned > .tabs button')).find((x) => x.textContent.trim() === 'Users & Personnel');
+    sec.click(); await waitFor(() => sec.classList.contains('on'), 3000, 'Users & Personnel shown');
+    const search = await waitFor(() => Array.from(pane().querySelectorAll('.list-panel input')).find((i) => /Search user/.test(i.placeholder)), 8000, 'user search');
+    setValue(search, 'ui_clerk'); await sleep(200);
+    const item = await waitFor(() => Array.from(pane().querySelectorAll('.list-item')).find((x) => /UI Clerk/.test(x.innerText)), 5000, 'UI Clerk listed');
+    item.click();
+    const tab = await waitFor(() => Array.from(pane().querySelectorAll('.tabs button')).find((b) => b.textContent.trim() === 'Row Access'), 5000, 'Row Access tab');
+    tab.click();
+    let sel;
+    try { sel = await waitFor(() => Array.from(pane().querySelectorAll('select')).find((s) => s.options.length > 1 && s.options[0].text === 'Choose a column...'), 15000, 'column choice'); }
+    catch (e) {
+      const body = pane().querySelector('.hub-body') || pane();
+      throw new Error(e.message + ' | page: ' + body.innerText.replace(/\s+/g, ' ').slice(0, 900) + ' | selects: ' + Array.from(pane().querySelectorAll('select')).map((s) => s.options.length + ':' + (s.options[0] ? s.options[0].text : '')).join(', '));
+    }
+    // customer_id links to the customer table: its keys are offered as the values.
+    const opt = Array.from(sel.options).find((o) => o.value === 'customer_id');
+    if (!opt) throw new Error('the link column customer_id is not offered: ' + Array.from(sel.options).map((o) => o.value).join(', '));
+    setValue(sel, opt.value); await sleep(300);
+    const val = await waitFor(() => { const i = pane().querySelector('input[list="ra-values"]'); return i && !i.disabled ? i : null; }, 3000, 'value input');
+    const first = await waitFor(() => { const o = pane().querySelector('datalist#ra-values option'); return o ? o.value : null; }, 5000, 'customer keys offered');
+    setValue(val, first); await sleep(100);
+    button(pane(), 'Add').click();
+    await waitFor(() => Array.from(pane().querySelectorAll('.ra-value')).some((v) => v.innerText.trim().indexOf(first) === 0), 3000, 'restriction listed');
+    button(pane(), 'Save Row Access').click();
+    await waitFor(() => { const b = Array.from(pane().querySelectorAll('button')).find((x) => x.innerText.trim() === 'Save Row Access'); return b && b.disabled; }, 8000, 'row access saved');
+    window.__uiRowAccessColumn = opt.value;
+    // Your own row access is not yours to change.
+    setValue(search, 'admin'); await sleep(200);
+    const me = await waitFor(() => Array.from(pane().querySelectorAll('.list-item')).find((x) => /u0001/.test(x.innerText)), 5000, 'admin listed (u0001)');
+    me.click();
+    await waitFor(() => /You cannot change your own row access/.test(text()), 5000, 'own row access refused');
+  });
+
+  await step('My account: two-step sign-in set up with a QR code, turned on with the app code (recovery codes shown) and off again', async () => {
+    if (!window.__smokePass) throw new Error('the test did not pass the password');
+    // The code the authenticator app would show (RFC 6238, HMAC-SHA1), computed with the browser's crypto.
+    const totp = async (b32) => {
+      const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = 0, v = 0; const bytes = [];
+      for (const ch of b32.replace(/\s/g, '')) { v = (v << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { bytes.push((v >>> (bits - 8)) & 255); bits -= 8; } }
+      const k = await crypto.subtle.importKey('raw', new Uint8Array(bytes), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+      const msg = new DataView(new ArrayBuffer(8)); msg.setUint32(4, Math.floor(Date.now() / 30000));
+      const h = new Uint8Array(await crypto.subtle.sign('HMAC', k, msg.buffer));
+      const o = h[19] & 15;
+      return String((((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1000000).padStart(6, '0');
+    };
+    const fileMenu = Array.from(document.querySelectorAll('.menu-root > button')).find((b) => b.textContent.trim() === 'File');
+    fileMenu.click();
+    const item = await waitFor(() => Array.from(document.querySelectorAll('.menu button')).find((b) => /My account/.test(b.innerText)), 3000, 'My account in the File menu');
+    item.click();
+    const modal = await waitFor(() => Array.from(document.querySelectorAll('.modal')).find((m) => /My account/.test(m.innerText)), 5000, 'account dialog');
+    await waitFor(() => /Off/.test((modal.querySelector('.mfa-box .server-line') || {}).innerText || ''), 8000, 'two-step sign-in off');
+    const pw = () => modal.querySelector('input[name="mfa-password"]');
+    setValue(pw(), 'not-the-password'); await sleep(100);
+    button(modal, 'Set up two-step sign-in').click();
+    await waitFor(() => /Current password is incorrect/.test(modal.innerText), 8000, 'wrong password refused');
+    setValue(pw(), window.__smokePass); await sleep(100);
+    button(modal, 'Set up two-step sign-in').click();
+    const secretEl = await waitFor(() => modal.querySelector('.mfa-secret'), 8000, 'key shown');
+    const qr = modal.querySelector('.qr-svg path');
+    if (!qr || qr.getAttribute('d').length < 500) throw new Error('no QR code drawn');
+    setValue(modal.querySelector('input[name="mfa-enable-code"]'), await totp(secretEl.innerText)); await sleep(100);
+    button(modal, 'Turn on').click();
+    await waitFor(() => modal.querySelectorAll('.mfa-codes span').length === 10, 8000, '10 recovery codes shown');
+    await waitFor(() => /On · 10 recovery codes left/.test(modal.innerText.replace(/\s+/g, ' ')), 5000, 'status on');
+    // Off again (password), so the test administrator keeps signing in with the password alone.
+    setValue(pw(), window.__smokePass); await sleep(100);
+    button(modal, 'Turn off').click();
+    await waitFor(() => !modal.querySelector('.mfa-codes') && /Off/.test(modal.querySelector('.mfa-box .server-line').innerText), 8000, 'turned off');
+    button(modal, 'Close').click();
+    await sleep(200);
+  });
+
+  await step('Documents: a folder, an uploaded file with a title, found by the text inside it, then moved to the trash', async () => {
+    const rail = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Documents');
+    if (!rail) throw new Error('no Documents in the rail');
+    rail.click();
+    const page = await waitFor(() => { const p = pane(); return p && p.querySelector('.docs-page'); }, 10000, 'Documents page');
+    button(page, 'Folder').click();
+    let m = await waitFor(() => Array.from(document.querySelectorAll('.modal')).find((x) => /Name of the new folder/.test(x.innerText)), 5000, 'folder dialog');
+    setValue(m.querySelector('input'), 'UI Folder'); await sleep(100);
+    button(m, 'Create folder').click();
+    await waitFor(() => Array.from(page.querySelectorAll('.docs-folder.on')).some((x) => /UI Folder/.test(x.innerText)), 8000, 'new folder chosen');
+    // Upload: the file input of the page gets a file, as when the user picks one.
+    const input = page.querySelector('input[type=file][multiple]');
+    const dt = new DataTransfer();
+    dt.items.add(new File(['Scenario checklist: torque the bolts to 45 Nm.\n'], 'ui-note.txt', { type: 'text/plain' }));
+    input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+    const row = await waitFor(() => Array.from(page.querySelectorAll('.docs-list tbody tr')).find((r) => /ui-note\.txt/.test(r.innerText)), 10000, 'uploaded file listed');
+    row.click();
+    const title = await waitFor(() => page.querySelector('input[name="doc-title"]'), 5000, 'details form');
+    setValue(title, 'UI torque note'); await sleep(100);
+    button(page, 'Save details').click();
+    await waitFor(() => Array.from(page.querySelectorAll('.docs-list tbody tr')).some((r) => /UI torque note/.test(r.innerText)), 8000, 'title shown in the list');
+    // Search by a word inside the file.
+    const search = page.querySelector('.docs-search input');
+    setValue(search, 'torque the bolts'); key(search, 'Enter');
+    await waitFor(() => /Found: torque the bolts/.test(page.innerText) && Array.from(page.querySelectorAll('.docs-list tbody tr')).some((r) => /UI torque note/.test(r.innerText)), 8000, 'found by its text');
+    button(page.querySelector('.docs-detail'), 'Trash').click();
+    await waitFor(() => !Array.from(page.querySelectorAll('.docs-list tbody tr')).some((r) => /UI torque note/.test(r.innerText)), 8000, 'gone from the list');
+    Array.from(page.querySelectorAll('.docs-folder')).find((x) => x.innerText.trim() === 'Trash').click();
+    await waitFor(() => Array.from(page.querySelectorAll('.docs-list tbody tr')).some((r) => /UI torque note/.test(r.innerText)), 8000, 'in the trash');
+  });
+
+  await step('Report Schedules: a report is scheduled, run now, its Excel file saved in Documents, then the schedule is deleted', async () => {
+    const rail = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Report Schedules');
+    if (!rail) throw new Error('no Report Schedules in the rail');
+    rail.click();
+    const page = await waitFor(() => { const p = pane(); return p && /Reports that run by themselves/.test(p.innerText) && Array.from(p.querySelectorAll('button')).find((b) => b.innerText.trim() === 'New Schedule' && !b.disabled) ? p : null; }, 10000, 'Report Schedules page');
+    button(page, 'New Schedule').click();
+    let m = await waitFor(() => Array.from(document.querySelectorAll('.modal')).find((x) => /New Report Schedule/.test(x.innerText) && x.querySelector('select')), 5000, 'report choice');
+    const sel = m.querySelector('select');
+    const opt = Array.from(sel.options).find((o) => /RPT_UiPress/.test(o.text));
+    if (!opt) throw new Error('RPT_UiPress not offered: ' + Array.from(sel.options).map((o) => o.text).join(' | '));
+    setValue(sel, opt.value); await sleep(100);
+    button(m, 'Next').click();
+    m = await waitFor(() => Array.from(document.querySelectorAll('.modal')).find((x) => /New Report Schedule: UI press report/.test(x.innerText)), 5000, 'schedule dialog');
+    setValue(m.querySelector('input'), 'UI press daily'); await sleep(100);
+    button(m, 'Create').click();
+    const row = await waitFor(() => Array.from(page.querySelectorAll('tbody tr')).find((r) => /UI press daily/.test(r.innerText)), 8000, 'schedule listed');
+    if (!/Excel/.test(row.innerText) || !/RPT_UiPress/.test(row.innerText)) throw new Error('row: ' + row.innerText);
+    row.querySelector('button[title="Run now"]').click();
+    await waitFor(() => { const r = Array.from(page.querySelectorAll('tbody tr')).find((x) => /UI press daily/.test(x.innerText)); return r && /30 row\(s\)/.test(r.innerText); }, 15000, 'run recorded with 30 rows');
+    // The workbook is in Documents › Reports.
+    Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Documents').click();
+    const docs = await waitFor(() => { const p = pane(); return p && p.querySelector('.docs-page'); }, 10000, 'Documents page');
+    const folder = await waitFor(() => Array.from(docs.querySelectorAll('.docs-folder')).find((x) => /^Reports/.test(x.innerText.trim())), 8000, 'Reports folder');
+    folder.click();
+    await waitFor(() => Array.from(docs.querySelectorAll('.docs-list tbody tr')).some((r) => /UI press report .*\.xlsx/.test(r.innerText)), 8000, 'the Excel file in Reports');
+    Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Report Schedules').click();
+    const page2 = await waitFor(() => { const p = pane(); return p && /Reports that run by themselves/.test(p.innerText) ? p : null; }, 10000, 'back to schedules');
+    const row2 = await waitFor(() => Array.from(page2.querySelectorAll('tbody tr')).find((r) => /UI press daily/.test(r.innerText)), 8000, 'schedule row');
+    row2.querySelector('button[title="Delete"]').click();
+    m = await waitFor(() => Array.from(document.querySelectorAll('.modal')).find((x) => /Delete Report Schedule/.test(x.innerText)), 5000, 'delete confirm');
+    button(m, 'Delete').click();
+    await waitFor(() => !Array.from(page2.querySelectorAll('tbody tr')).some((r) => /UI press daily/.test(r.innerText)), 8000, 'schedule deleted');
+  });
+
   await step('Data browser: add a row to a business table', async () => {
     const nav = Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === 'Database'); nav.click(); await sleep(800);
     button(pane(), 'Browse business data (BizDB app_ tables)').click();
@@ -296,6 +618,43 @@
     setValue(msg, 'Quantity must be positive'); await sleep(150);
     button(pane().querySelector('.designer-head'), 'Save').click();
     await waitFor(() => /· v3/.test(pane().querySelector('.designer-head').innerText), 10000, 'model saved as v3');
+  });
+
+  await step('Data model behaviour: a table becomes the lines of a document (relation added in one click) and the document gets a total of its lines', async () => {
+    await open('Database', 'DM_UiDocs');
+    button(pane().querySelector('.tabs'), 'Behaviour').click();
+    const pick = async (re) => (await waitFor(() => Array.from(pane().querySelectorAll('.behaviour-list .list-row')).find((r) => re.test(r.innerText.trim())), 5000, 'table ' + re)).click();
+    const panel = () => Array.from(pane().querySelectorAll('.behaviour .panel')).find((p) => p.querySelector('header').innerText.trim() === 'Document lines');
+    await pick(/^ui_doc_line/);
+    (await waitFor(() => panel(), 5000, 'Document lines panel')).querySelector('header button.toggle').click();
+    await waitFor(() => panel() && panel().querySelectorAll('.form-grid select').length >= 2, 5000, 'Document lines settings');
+    const sel = panel().querySelectorAll('.form-grid select');
+    if (sel[0].value !== 'ui_doc' || sel[1].value !== 'ui_doc_id') throw new Error('document and link column guessed: ' + sel[0].value + ' / ' + sel[1].value);
+    await waitFor(() => /need the relation ui_doc_line\.ui_doc_id → ui_doc\.id/.test(panel().innerText), 3000, 'missing relation shown');
+    button(panel(), 'Add the relation').click();
+    await waitFor(() => !panel().querySelector('.warn-box'), 3000, 'relation added');
+    await pick(/^ui_doc\d*$/); await sleep(150);
+    await waitFor(() => /ui_doc_line hold its lines/.test(panel().innerText), 3000, 'the document knows its lines');
+    setValue(panel().querySelector('.rel-add select'), 'total'); await sleep(200);
+    const row = await waitFor(() => Array.from(panel().querySelectorAll('tbody tr')).find((r) => r.querySelector('td').innerText.trim() === 'total'), 3000, 'total row');
+    const rs = row.querySelectorAll('select');
+    if (rs[0].value !== 'sum' || rs[1].value !== 'ui_doc_line' || rs[2].value !== 'amount') throw new Error('total defaults: ' + Array.from(rs).map((x) => x.value).join(' '));
+    // The document number: the next number of a sequence, set without code.
+    const cv = Array.from(pane().querySelectorAll('.behaviour .panel')).find((p) => p.querySelector('header').innerText.trim() === 'Computed values');
+    const noRow = () => Array.from(cv.querySelectorAll('tbody tr')).find((r) => r.querySelector('td').innerText.trim() === 'no');
+    setValue(noRow().querySelector('.value-source select'), 'sequence'); await sleep(150);
+    setValue(await waitFor(() => noRow().querySelector('.value-source input'), 3000, 'prefix box'), 'UI-'); await sleep(150);
+    if (!/UI-00001/.test(noRow().innerText)) throw new Error('number preview: ' + noRow().innerText);
+    // Print layout: turned on, a note typed; the preview shows the lines table and the total.
+    const pp = () => Array.from(pane().querySelectorAll('.behaviour .panel')).find((p) => p.querySelector('header').innerText.trim().indexOf('Print layout') === 0);
+    pp().querySelector('header button.toggle').click(); await sleep(200);
+    setValue(await waitFor(() => pp().querySelector('textarea'), 3000, 'note box'), 'Thank you for order {no}'); await sleep(150);
+    button(pp(), 'Preview').click();
+    const frame = await waitFor(() => pp().querySelector('iframe.print-preview'), 3000, 'preview');
+    const html = frame.getAttribute('srcdoc') || frame.srcdoc;
+    if (!/<h3>Lines<\/h3>/.test(html) || !/Thank you for order NO/.test(html) || !/class="totals"/.test(html)) throw new Error('print preview: ' + html.replace(/<style>[\s\S]*<\/style>/, '').slice(0, 400));
+    button(pane().querySelector('.designer-head'), 'Save').click();
+    await waitFor(() => /· v2/.test(pane().querySelector('.designer-head').innerText), 10000, 'model saved as v2');
   });
   await step('3D scene: create one, add a box, bind it to a table with a threshold, see the live value, save', async () => {
     button(document.querySelector('.toolbar'), 'New').click();
@@ -403,7 +762,7 @@
     button(pane(), 'Build from project').click();
     const modal = await waitFor(() => document.querySelector('.modal'), 5000, 'build dialog');
     const proj = Array.from(modal.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Project').querySelector('select');
-    setValue(proj, Array.from(proj.options).find((o) => /UiTests/.test(o.text)).value);
+    setValue(proj, (await waitFor(() => Array.from(proj.options).find((o) => /UiTests/.test(o.text)), 8000, 'project UiTests in the build dialog')).value);
     await waitFor(() => /Setup on install/i.test(modal.innerText), 3000, 'setup editor');
     await sleep(1200); // the newest version's setup (none yet) has loaded
     button(modal, 'Add permission').click(); await sleep(100);
@@ -415,6 +774,36 @@
     setValue(rin[0], 'ui_viewer'); setValue(rin[1], 'UI viewer'); setValue(rin[2], 'uitests.view, executions.view'); await sleep(100);
     button(modal, 'Build').click();
     await waitFor(() => !document.querySelector('.modal'), 15000, 'package built');
+  });
+  await step('Module Store: a module from the store folder is installed with its install plan; extensions are listed', async () => {
+    const tab = (label) => Array.from(pane().querySelectorAll('.packages > .tabs button')).find((b) => b.textContent.trim() === label);
+    await waitFor(() => tab('Module Store'), 5000, 'Module Store tab'); tab('Module Store').click();
+    const card = await waitFor(() => Array.from(pane().querySelectorAll('.store-card')).find((c) => /StoreDemo/.test(c.innerText) && /A demo module from the module store/.test(c.innerText)), 8000, 'StoreDemo card');
+    if (!/Demo/.test(card.innerText) || !/new/i.test(card.innerText)) throw new Error('card: ' + card.innerText);
+    button(card, 'Install').click();
+    const modal = await waitFor(() => { const m = document.querySelector('.modal'); return m && /Nothing else is needed/.test(m.innerText) && m; }, 8000, 'install plan');
+    button(modal, 'Install').click();
+    await waitFor(() => !document.querySelector('.modal'), 20000, 'installed');
+    await waitFor(() => Array.from(pane().querySelectorAll('.store-card')).some((c) => /StoreDemo/.test(c.innerText) && /installed/i.test(c.innerText)), 8000, 'card shows installed');
+    // A standard ERP module: it ships with Eagle Engine; installing Selling installs the modules it needs first.
+    const erp = await waitFor(() => Array.from(pane().querySelectorAll('.store-card')).find((c) => /ERP_Selling/.test(c.innerText)), 8000, 'ERP_Selling card');
+    if (!erp.querySelector('.store-standard') || !/needs ERP_Base \^1\.0\.0/.test(erp.innerText)) throw new Error('standard card: ' + erp.innerText);
+    button(erp, 'Install').click();
+    const pm = await waitFor(() => { const m = document.querySelector('.modal'); return m && /ERP_Stock/.test(m.innerText) && m; }, 15000, 'ERP install plan');
+    const order = Array.from(pm.querySelectorAll('tbody tr')).map((r) => r.querySelectorAll('td')[1].innerText.trim()).join(' > ');
+    if (order !== 'ERP_Base > ERP_Accounts > ERP_Stock > ERP_Selling') throw new Error('install order: ' + order);
+    button(pm, 'Install 4 packages').click();
+    await waitFor(() => !document.querySelector('.modal'), 120000, 'ERP modules installed');
+    await waitFor(() => Array.from(pane().querySelectorAll('.store-card')).some((c) => /ERP_Accounts/.test(c.innerText) && /installed/i.test(c.innerText)), 8000, 'ERP_Accounts installed');
+    tab('Extensions').click();
+    await waitFor(() => /DM_Erp/.test(pane().innerText) && /ERP_Selling/.test(pane().innerText), 8000, 'ERP extensions listed');
+    tab('Packages').click();
+    // The build dialog offers extensions of installed packages' resources.
+    button(pane(), 'Build from project').click();
+    const bm = await waitFor(() => document.querySelector('.modal'), 5000, 'build dialog');
+    const ext = await waitFor(() => Array.from(bm.querySelectorAll('.pkg-setup')).find((x) => x.querySelector('h4') && /^extensions/i.test(x.querySelector('h4').innerText.trim())), 5000, 'extension editor');
+    await waitFor(() => Array.from(ext.querySelectorAll('select option')).some((o) => /StoreDemo › datamodel DM_StoreDemo/.test(o.text)), 8000, 'StoreDemo data model offered');
+    button(bm, 'Cancel').click(); await sleep(200);
   });
   await step('Operate: one rail entry per job; Administer: one page with a section menu, no repeated pages; Eagle Engine holds the database and folders', async () => {
     const rail = (label) => Array.from(document.querySelectorAll('.studio-nav button')).find((b) => b.textContent.trim() === label);

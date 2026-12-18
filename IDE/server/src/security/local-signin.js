@@ -42,7 +42,7 @@ function challenge(req) {
 async function account() {
   const name = String(config.get().security.ideLocalUser || '').trim();
   if (name) return db.one('SELECT id, username, is_active, locked_until > UTC_TIMESTAMP(3) AS locked FROM users WHERE username = ?', [name]);
-  return db.one("SELECT u.id, u.username, u.is_active, u.locked_until > UTC_TIMESTAMP(3) AS locked FROM users u JOIN user_roles ur ON ur.user_id = u.id " +
+  return db.one("SELECT u.id, u.username, u.is_active, u.locked_until > UTC_TIMESTAMP(3) AS locked FROM users u JOIN " + require('./roles-sql').EFFECTIVE_ROLES + " ur ON ur.user_id = u.id " +
     "JOIN roles r ON r.id = ur.role_id AND r.is_active = 1 AND r.code = 'system_admin' WHERE u.is_active = 1 ORDER BY u.id LIMIT 1");
 }
 

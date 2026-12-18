@@ -6,6 +6,7 @@
 //   ops:      ! - (unary)  * / %  + -  < <= > >=  == != === !==  &&  ||  ?:
 //   helpers:  len(x) lower(x) upper(x) abs(x) round(x[,n]) min(a,b) max(a,b) contains(a,b) exists(x) now()
 //             floor(x) ceil(x) number(x) text(x) coalesce(a,b,...) concat(a,b,...) today() days(from,to) addDays(date,n)
+//             year(d) month(d) day(d) weekday(d) isWeekend(d) addMonths(d,n) startOfMonth(d) endOfMonth(d)
 //             kpi(id, inputs) (ISO 22400-2: kpi('oee', vars.shift) is the OEE in percent)
 //             (dates are 'YYYY-MM-DD' or ISO texts; today() is the server's local date)
 
@@ -29,6 +30,22 @@ const HELPERS = {
   today: () => { const d = new Date(); const p = (n) => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); },
   days: (a, b) => { const x = dayOf(a); const y = dayOf(b); return x === null || y === null ? null : Math.round((y - x) / 86400000); },
   addDays: (a, n) => { const x = dayOf(a); return x === null ? null : new Date(x + Math.round(Number(n) || 0) * 86400000).toISOString().slice(0, 10); },
+  year: (a) => { const x = dayOf(a); return x === null ? null : new Date(x).getUTCFullYear(); },
+  month: (a) => { const x = dayOf(a); return x === null ? null : new Date(x).getUTCMonth() + 1; },
+  day: (a) => { const x = dayOf(a); return x === null ? null : new Date(x).getUTCDate(); },
+  // ISO weekday: 1 = Monday ... 7 = Sunday
+  weekday: (a) => { const x = dayOf(a); return x === null ? null : (new Date(x).getUTCDay() + 6) % 7 + 1; },
+  isWeekend: (a) => { const x = dayOf(a); if (x === null) return null; const w = new Date(x).getUTCDay(); return w === 0 || w === 6; },
+  // Same day n months later; the last day of the month when that day does not exist (31 Jan + 1 = 28/29 Feb).
+  addMonths: (a, n) => {
+    const x = dayOf(a); if (x === null) return null;
+    const d = new Date(x); const t = d.getUTCMonth() + Math.round(Number(n) || 0);
+    const y = d.getUTCFullYear() + Math.floor(t / 12); const m = ((t % 12) + 12) % 12;
+    const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), last))).toISOString().slice(0, 10);
+  },
+  startOfMonth: (a) => { const x = dayOf(a); return x === null ? null : new Date(x).toISOString().slice(0, 8) + '01'; },
+  endOfMonth: (a) => { const x = dayOf(a); if (x === null) return null; const d = new Date(x); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10); },
   // ISO 22400-2 KPI from an object of its inputs (e.g. kpi('oee', vars.shift)): percent for ratio KPIs, else the value.
   // Evaluated by Eagle Engine only (the IDE parses expressions; it does not evaluate them).
   kpi: (id, values) => { const r = require('../iso/kpi22400').compute(String(id), values && typeof values === 'object' ? values : {}); return r.percent !== null ? r.percent : r.value; }
@@ -177,4 +194,6 @@ function evaluate(src, scope) {
 
 function validate(src) { try { compile(src); return null; } catch (e) { return e.message; } }
 
-module.exports = { evaluate, validate, compile };
+// Names of the helper functions (the documentation lists them).
+const HELPER_NAMES = Object.keys(HELPERS);
+module.exports = { evaluate, validate, compile, HELPER_NAMES };

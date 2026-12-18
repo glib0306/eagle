@@ -12,7 +12,8 @@ const { wrap, badRequest, notFound, conflict, HttpError } = require('../core/err
 const r = express.Router();
 const P = auth.requirePerm;
 const CODE_RE = /^[A-Za-z0-9_.-]{1,32}$/;
-const UNIT_TYPES = ['organization', 'division', 'department', 'team'];
+// ADM-001.1: organizations, companies, business units, divisions, departments, teams, branches, locations, warehouses, projects.
+const UNIT_TYPES = ['organization', 'company', 'business_unit', 'division', 'department', 'team', 'branch', 'location', 'warehouse', 'project'];
 const CATEGORIES = ['erp', 'mes', 'cps', 'common'];
 const REG_STATUS = { activate: 'active', suspend: 'suspended', disable: 'disabled' };
 
@@ -179,6 +180,7 @@ async function unitFields(b, enterpriseId, selfId) {
   const o = { name: str(b.name, 191), unit_type: UNIT_TYPES.indexOf(b.type) >= 0 ? b.type : 'department', manager: opt(b.manager, 128), description: opt(b.description, 4000),
     sort_order: Number(b.sortOrder) || 0, status: b.status === 'inactive' ? 'inactive' : 'active', parent_id: idOrNull(b.parentId) };
   if (!o.name) throw badRequest('Name is required');
+  if (b.type !== undefined && b.type !== null && b.type !== '' && UNIT_TYPES.indexOf(b.type) < 0) throw badRequest('Unknown unit type ' + b.type + ' (' + UNIT_TYPES.join(', ') + ')');
   if (o.parent_id !== null) {
     const parent = await db.one('SELECT id, enterprise_id FROM org_units WHERE id = ?', [o.parent_id]);
     if (!parent || parent.enterprise_id !== enterpriseId) throw badRequest('The parent unit belongs to another enterprise');
@@ -405,7 +407,7 @@ r.get('/business/:id(\\d+)', P('business.view'), wrap(async (req, res) => {
   const out = presentRegistration(x);
   out.project = x.project_code ? await db.one('SELECT id, code, name, status, version, domain, deployed_at AS deployedAt FROM business_projects WHERE code = ?', [x.project_code]) : null;
   out.packages = x.project_code ? (await db.query('SELECT id, name, version, status, installed_at AS installedAt, created_at AS createdAt FROM business_packages WHERE project_code = ? ORDER BY id DESC', [x.project_code])) : [];
-  out.roles = (await db.query('SELECT r.code, r.name, (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) AS users FROM roles r')).filter((r0) => out.accessRoles.indexOf(r0.code) >= 0).map((r0) => ({ code: r0.code, name: r0.name, users: Number(r0.users) }));
+  out.roles = (await db.query('SELECT r.code, r.name, (SELECT COUNT(DISTINCT ur.user_id) FROM ' + require('../security/roles-sql').EFFECTIVE_ROLES + ' ur WHERE ur.role_id = r.id) AS users FROM roles r')).filter((r0) => out.accessRoles.indexOf(r0.code) >= 0).map((r0) => ({ code: r0.code, name: r0.name, users: Number(r0.users) }));
   out.history = await db.query("SELECT id, created_at AS ts, username, action, outcome FROM audit_log WHERE resource_type = 'business' AND resource_id = ? ORDER BY id DESC LIMIT 50", [x.code]);
   res.json(out);
 }));

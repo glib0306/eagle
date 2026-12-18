@@ -6,10 +6,11 @@ import { bridge, get, post, Activity, runAndWait, errorText } from '../api';
 import { useWs, useLoad } from '../store';
 import { Btn, Field, Input, Select, Toggle, Tabs, Empty, KvEditor, uid, PropSection, PropRow, useToolbox } from '../ui';
 import { Icon, ICON_NAMES } from '@shared/icons';
+import * as expr from '@expression';
 import { copyText } from '@shared/clipboard';
 import { DesignerProps } from './index';
 import { useExpert } from '../lib/expert';
-import { Control, ISO_KPIS, KPI_INPUT_LABEL, kpiSourceInputs, INPUT_TYPES, CONTAINER_TYPES, THEMES, FONTS, ControlView, InterfaceRuntime, InterfaceSource, ctlStyle, pageStyle, themeOf, flowLayout, FlowView } from '@shared/interface';
+import { Control, ISO_KPIS, KPI_INPUT_LABEL, kpiSourceInputs, INPUT_TYPES, CONTAINER_TYPES, THEMES, FONTS, ControlView, InterfaceRuntime, InterfaceSource, ctlStyle, pageStyle, themeOf, flowLayout, FlowView, expandControls } from '@shared/interface';
 
 // Controls, their look and their live behaviour are shared with the Eagle App Runtime (shared/web/interface.tsx).
 export { INPUT_TYPES } from '@shared/interface';
@@ -29,6 +30,9 @@ export const CONTROL_TYPES: { type: string; label: string; icon: string; w: numb
   { type: 'radio', label: 'Radio group', icon: 'radio', w: 240, h: 70, group: 'Input' },
   { type: 'switch', label: 'Switch', icon: 'toggle', w: 180, h: 30, group: 'Input' },
   { type: 'textarea', label: 'Text area', icon: 'form', w: 360, h: 100, group: 'Input' },
+  { type: 'search', label: 'Search', icon: 'search', w: 280, h: 58, group: 'Input' },
+  { type: 'upload', label: 'File / image upload', icon: 'upload', w: 300, h: 90, group: 'Input' },
+  { type: 'signature', label: 'Signature', icon: 'edit', w: 360, h: 210, group: 'Input' },
   { type: 'button', label: 'Button', icon: 'button', w: 140, h: 40, group: 'Action' },
   { type: 'table', label: 'Data table', icon: 'table', w: 560, h: 240, group: 'Data' },
   { type: 'chart', label: 'Chart', icon: 'chart', w: 420, h: 260, group: 'Charts' },
@@ -38,7 +42,9 @@ export const CONTROL_TYPES: { type: string; label: string; icon: string; w: numb
   { type: 'card', label: 'Card', icon: 'layers', w: 400, h: 220, group: 'Layout' },
   { type: 'hero', label: 'Hero banner', icon: 'rocket', w: 900, h: 160, group: 'Layout' },
   { type: 'box', label: 'Group box', icon: 'grid', w: 400, h: 200, group: 'Layout' },
-  { type: 'divider', label: 'Divider', icon: 'menu', w: 400, h: 10, group: 'Layout' }
+  { type: 'divider', label: 'Divider', icon: 'menu', w: 400, h: 10, group: 'Layout' },
+  { type: 'tabs', label: 'Tabs', icon: 'layers', w: 480, h: 40, group: 'Layout' },
+  { type: 'component', label: 'Component', icon: 'layers', w: 400, h: 200, group: 'Components' }
 ];
 const ctInfo = (t: string) => CONTROL_TYPES.find((c) => c.type === t) || CONTROL_TYPES[0];
 
@@ -47,7 +53,7 @@ const DEVICES: { id: string; icon: string; label: string; w: number | null }[] =
   { id: 'tablet', icon: 'tablet', label: 'Tablet 768 px', w: 768 },
   { id: 'phone', icon: 'phone', label: 'Phone 390 px', w: 390 }
 ];
-const GROUPS = ['Basic', 'Input', 'Action', 'Data', 'Charts', 'Layout'];
+const GROUPS = ['Basic', 'Input', 'Action', 'Data', 'Charts', 'Layout', 'Components'];
 const within = (a: Control, b: Control) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
 const bounds = (cs: Control[]) => {
   const x = Math.min(...cs.map((c) => c.x)); const y = Math.min(...cs.map((c) => c.y));
@@ -169,6 +175,10 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
   const undo = useRef<any[]>([]); const redo = useRef<any[]>([]); const lastPush = useRef(0);
   const tables = useLoad(() => get<{ items: { name: string }[] }>('/data/tables').catch(() => ({ items: [] })), []);
   const activities = useLoad(() => get<{ items: Activity[] }>('/activities'), []);
+  // Reusable components (interfaces of kind component), drawn where a component control is placed.
+  const comps = useLoad(() => get<{ items: { code: string; name: string; content: any }[] }>('/resources?kind=component&content=1').catch(() => ({ items: [] as { code: string; name: string; content: any }[] })), [mode]);
+  const compItems = (comps.data ? comps.data.items : []).filter((x) => !(res.kind === 'component' && x.code === res.code));
+  const compLib: Record<string, any> = {}; compItems.forEach((x) => { compLib[x.code] = x.content; });
   const controls: Control[] = content.controls || [];
   const width = content.width || 800; const height = content.height || 500;
 
@@ -188,7 +198,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
   const selC = selList.length === 1 ? selList[0] : null;
   const upd = (patch: Partial<Control>) => selC && setControls(controls.map((c) => (c.id === selC.id ? Object.assign({}, c, patch) : c)), true);
   const updMany = (fn: (c: Control) => Partial<Control> | null) => setControls(controls.map((c) => { if (sels.indexOf(c.id) < 0) return c; const p = fn(c); return p ? Object.assign({}, c, p) : c; }));
-  const kindLabel = res.kind === 'form' ? 'Form' : res.kind === 'dashboard' ? 'Dashboard' : 'Page';
+  const kindLabel = res.kind === 'form' ? 'Form' : res.kind === 'dashboard' ? 'Dashboard' : res.kind === 'component' ? 'Component' : 'Page';
   const actOptions = (activities.data ? activities.data.items : []).map((a) => ({ value: a.code, label: a.code + ' · ' + a.name }));
   // A container moves with everything drawn inside it.
   const withChildren = (ids: string[]) => {
@@ -477,9 +487,16 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
     </>
   );
 
+  // The controls of a placed component, drawn (not editable here) inside its frame.
+  const componentInside = (c: Control): React.ReactNode | null => {
+    const def = c.component ? compLib[c.component] : null;
+    if (!def) return null;
+    return <div className="comp-inner">{expandControls(def.controls || [], compLib, 1, [res.code, c.component as string]).map((k) => (
+      <div key={k.id} className={'ui-ctl t-' + k.type} style={Object.assign({ position: 'absolute', left: k.x, top: k.y, width: k.w, height: k.h } as React.CSSProperties, ctlStyle(k))}><ControlView c={k} design /></div>))}</div>;
+  };
   const designCtl = (c: Control, children: React.ReactNode | null, place: React.CSSProperties) => (
     <div key={c.id} className={'ui-ctl design t-' + c.type + (sels.indexOf(c.id) >= 0 ? ' sel' : '') + (c.hidden ? ' hidden-ctl' : '') + (c.locked ? ' locked' : '')} style={Object.assign({}, place, ctlStyle(c))} onMouseDown={(e) => onCtlDown(e, c, 'move')}>
-      <ControlView c={c} design>{children}</ControlView>
+      <ControlView c={c} design>{c.type === 'component' ? componentInside(c) : children}</ControlView>
       {selC && selC.id === c.id && !readOnly && !flowDesign && !c.locked ? <span className="resize" onMouseDown={(e) => onCtlDown(e, c, 'resize')} /> : null}
     </div>
   );
@@ -559,7 +576,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
                 <div className="props-title"><Icon name={ctInfo(selC.type).icon} size={18} className="c-blue" /><b>{ctInfo(selC.type).label}: {ctlName(selC)}</b><span className="grow" />
                   {!readOnly ? <><button className="x" title="Duplicate (Ctrl+D)" onClick={duplicate}><Icon name="copy" size={14} /></button><button className="x" title="Delete (Del)" onClick={remove}><Icon name="trash" size={14} /></button></> : null}</div>
                 <PropSection title="Component">
-                  <ControlProps c={selC} upd={upd} readOnly={readOnly} tables={(tables.data ? tables.data.items : []).map((t) => t.name)} activities={activities.data ? activities.data.items : []} kind={res.kind} />
+                  <ControlProps c={selC} upd={upd} readOnly={readOnly} tables={(tables.data ? tables.data.items : []).map((t) => t.name)} activities={activities.data ? activities.data.items : []} kind={res.kind} comps={compItems} />
                 </PropSection>
                 <PropSection title="Layout">
                   <div className="form-grid">
@@ -623,7 +640,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
               {!bindings.length ? <tr><td colSpan={5} className="dim">No bound controls yet.</td></tr> : null}</tbody></table>
         </div>
       ) : null}
-      {mode === 'preview' ? <div className="ui-preview-wrap"><InterfaceRuntime content={device === 'desktop' || content.responsive ? content : Object.assign({}, content, { width: frameW })} viewWidth={content.responsive ? frameW : undefined} kind={res.kind} source={SERVER_SOURCE} debug onLog={(l, t) => ws.log(l, res.code, t)} /></div> : null}
+      {mode === 'preview' ? <div className="ui-preview-wrap"><InterfaceRuntime content={Object.assign({}, content, { components: compLib }, device === 'desktop' || content.responsive ? {} : { width: frameW })} viewWidth={content.responsive ? frameW : undefined} kind={res.kind} source={SERVER_SOURCE} debug onLog={(l, t) => ws.log(l, res.code, t)} /></div> : null}
       {mode === 'json' ? <pre className="code-view pad">{JSON.stringify(content, null, 2)}</pre> : null}
     </div>
   );
@@ -695,7 +712,7 @@ export function generateTsx(res: { code: string; name: string; kind: string }, c
   return lines.join('\n') + '\n';
 }
 
-function ControlProps({ c, upd, readOnly, tables, activities, kind, only }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tables: string[]; activities: Activity[]; kind: string; only?: 'events' }) {
+function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tables: string[]; activities: Activity[]; kind: string; only?: 'events'; comps?: { code: string; name: string; content: any }[] }) {
   const isInput = INPUT_TYPES.indexOf(c.type) >= 0;
   const tableSel = <Select value={c.table || ''} disabled={readOnly} placeholder="(choose table)" onValue={(v) => upd({ table: v })} options={tables} />;
   const actSel = <Select value={c.activity || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => upd({ activity: v })} options={activities.map((a) => ({ value: a.code, label: a.code + ' · ' + a.name }))} />;
@@ -710,6 +727,17 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only }: { c:
   ) : null;
   if (only === 'events') return buttonProps;
   const cols = String(c.columns || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (c.type === 'component') {
+    const list = comps || [];
+    return (
+      <>
+        <Field label="Component"><Select value={c.component || ''} disabled={readOnly} placeholder="(choose a component)" onValue={(v) => { const d = list.find((x) => x.code === v); upd(Object.assign({ component: v, label: d ? d.name : c.label }, d && d.content ? { w: d.content.width || c.w, h: d.content.height || c.h } : {})); }} options={list.map((x) => ({ value: x.code, label: x.code + ' · ' + x.name }))} /></Field>
+        <Field label="Variable prefix" hint="Empty: its variables keep their names. With a prefix such as billing, its field name becomes billing.name, so the same component can be placed twice."><Input value={c.bind || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ bind: v || undefined })} /></Field>
+        {!list.length ? <p className="dim small">No components yet: create one with Business Interface › New › Component.</p> : <p className="dim small">Changes to the component show on every form and page that uses it.</p>}
+        <Field label="Visible when" hint="An expression over the variables, e.g. status == 'open'"><Input value={c.visibleIf || ''} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v || undefined })} /></Field>
+      </>
+    );
+  }
   return (
     <>
       {c.type === 'hero' || c.type === 'badge' ? <Field label={c.type === 'hero' ? 'Title' : 'Text'} hint="{{variable}} shows a value"><Input value={c.text || ''} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
@@ -728,6 +756,8 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only }: { c:
           <Field label="Variable (bind)" hint="Name of the value sent to activities"><Input value={c.bind || ''} disabled={readOnly} onValue={(v) => upd({ bind: v.replace(/[^A-Za-z0-9_.]/g, '') })} /></Field>
           {c.type !== 'checkbox' && c.type !== 'switch' && c.type !== 'radio' ? <Field label="Placeholder"><Input value={c.placeholder || ''} disabled={readOnly} onValue={(v) => upd({ placeholder: v })} /></Field> : null}
           <Field label="Default value"><Input value={c.default || ''} disabled={readOnly} onValue={(v) => upd({ default: v })} /></Field>
+          {c.type === 'tabs' ? <Field label="Tabs" hint="Comma separated; the chosen one is kept in the variable — show other controls with Show when, e.g. tab == 'Details'"><Input value={c.options || ''} disabled={readOnly} placeholder="General, Details, History" onValue={(v) => upd({ options: v })} /></Field> : null}
+          {c.type === 'upload' ? <Field label="File types" hint="e.g. image/* or .pdf,.docx; empty: any file (at most 5 MB)"><Input value={c.accept || ''} disabled={readOnly} onValue={(v) => upd({ accept: v || undefined })} /></Field> : null}
           {c.type === 'select' || c.type === 'radio' ? <Field label="Options" hint="Comma separated, or table:column to load from business data"><Input value={c.options || ''} disabled={readOnly} onValue={(v) => upd({ options: v })} /></Field> : null}
           <div className="row gap"><label className="check"><Toggle value={!!c.required} disabled={readOnly} onValue={(v) => upd({ required: v })} />Mandatory</label><label className="check"><Toggle value={!!c.readOnly} disabled={readOnly} onValue={(v) => upd({ readOnly: v })} />Read-only</label></div>
         </>
@@ -744,8 +774,23 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only }: { c:
               <button className="x" title="Remove" disabled={readOnly} onClick={() => upd({ columns: cols.filter((x) => x !== k).join(', ') })}><Icon name="x" size={12} /></button></div>))}</div> : null}
           <Field label="Rows per page"><Input type="number" value={c.pageSize || 10} disabled={readOnly} onValue={(v) => upd({ pageSize: Math.max(1, Number(v) || 10) })} /></Field>
           <Field label="Selected row → variable"><Input value={c.bind || ''} disabled={readOnly} onValue={(v) => upd({ bind: v })} placeholder="selected" /></Field>
+          {c.source !== 'variable' ? <div className="form-grid">
+            <Field label="Search variable" hint="The variable of a Search control"><Input value={c.searchVar || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ searchVar: v.replace(/[^A-Za-z0-9_.]/g, '') || undefined })} /></Field>
+            <Field label="Search in columns" hint="Comma separated; empty: the shown columns"><Input value={c.searchFields || ''} disabled={readOnly} onValue={(v) => upd({ searchFields: v || undefined })} /></Field>
+          </div> : null}
         </>
       ) : null}
+      <h4>Behaviour</h4>
+      <Field label="Show when" hint="A condition over the variables, e.g. tab == 'Details' or amount > 1000; empty: always">
+        <Input value={c.visibleIf || ''} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v.trim() ? v : undefined })} />
+      </Field>
+      {c.visibleIf && expr.validate(c.visibleIf) ? <div className="c-red small">{expr.validate(c.visibleIf)}</div> : null}
+      {isInput && c.type !== 'search' ? <>
+        <div className="dim small">When the value changes: set variables (from expressions; value is the new value) and / or run an activity</div>
+        <KvEditor value={(c.change && c.change.assign) || {}} readOnly={readOnly} keyLabel="Variable" valueLabel="Expression" onValue={(v) => upd({ change: Object.keys(v).length || (c.change && c.change.activity) ? Object.assign({}, c.change, { assign: Object.keys(v).length ? v : undefined }) : undefined })} />
+        <Field label="Run activity on change"><Select value={(c.change && c.change.activity) || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ change: v || (c.change && c.change.assign) ? Object.assign({}, c.change, { activity: v || undefined }) : undefined })} options={activities.map((a) => ({ value: a.code, label: a.code + ' · ' + a.name }))} /></Field>
+        {c.change && c.change.activity ? <Field label="Store its result in"><Input value={c.change.resultTo || ''} placeholder="result" disabled={readOnly} onValue={(v) => upd({ change: Object.assign({}, c.change, { resultTo: v || undefined }) })} /></Field> : null}
+      </> : null}
       {c.type === 'isokpi' ? <IsoKpiProps c={c} upd={upd} readOnly={readOnly} tableSel={tableSel} /> : null}
       {c.type === 'chart' || c.type === 'kpi' ? (
         <>
@@ -797,6 +842,6 @@ function IsoKpiProps({ c, upd, readOnly, tableSel }: { c: Control; upd(p: Partia
 // The IDE previews against Eagle Engine's data API with the developer's own rights.
 const SERVER_SOURCE: InterfaceSource = {
   query: (spec) => post<any>('/data/query', spec),
-  rows: (table, o) => get<any>('/data/tables/' + encodeURIComponent(table) + '/rows?limit=' + o.limit + '&offset=' + o.offset),
+  rows: (table, o) => get<any>('/data/tables/' + encodeURIComponent(table) + '/rows?limit=' + o.limit + '&offset=' + o.offset + (o.filters ? '&filters=' + encodeURIComponent(JSON.stringify(o.filters)) : '')),
   run: (code, input) => runAndWait('activity', code, input)
 };

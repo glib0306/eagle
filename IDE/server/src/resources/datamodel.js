@@ -16,7 +16,10 @@
 // Content: { tables: [{ name, label, category, x, y, renamedFrom, columns: [{ name, label, type, length, precision,
 //   scale, unsigned, nullable, primary, autoIncrement, unique, default, renamedFrom }], indexes: [{ name, columns: [],
 //   unique }] }],
-//   relations: [{ id, from: { table, column }, to: { table, column } }],   (from = child/FK side, to = parent)
+//   relations: [{ id, from: { table, column }, to: { table, column }, kind, onDelete }],   (from = child/FK side, to = parent)
+//     kind: 'many-to-one' (default) or 'one-to-one' (the foreign key column is unique); from and to may be the same
+//     table (self-referencing, e.g. a manager of an employee). onDelete: 'restrict' (default) or 'cascade'.
+//   Many-to-many: a link table marked junction: true whose primary key is its two foreign keys, one to each side.
 //   views: [{ name, label, from: <table>, as, joins: [{ table, as, type: inner|left, on: [{ left: 'a.col', right: 'b.col' }] }],
 //     columns: [{ name, source: 'alias.col', fn: count|sum|avg|min|max }], filters: [{ source, op, value }], key: [col] }] }
 // A view becomes the read-only BizDB view app_<name>: applications, reports and dashboards read it like a table.
@@ -30,15 +33,21 @@ const rules = require('./rules');
 const PREFIX = 'app_';
 const NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const COL_RE = /^[a-z][a-z0-9_]{0,63}$/;
-const TYPES = ['int', 'bigint', 'decimal', 'float', 'varchar', 'text', 'longtext', 'date', 'datetime', 'boolean', 'json'];
+const TYPES = ['int', 'bigint', 'decimal', 'float', 'varchar', 'text', 'longtext', 'date', 'datetime', 'time', 'boolean', 'json', 'enum', 'uuid', 'binary', 'geopoint', 'file', 'signature'];
+// Types MySQL cannot tell apart from plain text: kept in datamodel_columns, so data access and screens know them.
+const SEMANTIC = ['uuid', 'geopoint', 'file', 'signature'];
+const NO_DEFAULT = ['uuid', 'binary', 'geopoint', 'file', 'signature'];
 const VIEW_FNS = ['count', 'sum', 'avg', 'min', 'max'];
 const VIEW_OPS = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=', like: 'LIKE', in: 'IN', null: 'IS NULL', notnull: 'IS NOT NULL' };
-const TEXTISH = ['text', 'longtext', 'json'];
+const TEXTISH = ['text', 'longtext', 'json', 'binary'];
 
 function physical(name) { return PREFIX + name; }
 function q(id) { return '`' + id + '`'; }
 
+// Encrypted text is stored as ENC1:<key>:<base64>, longer than the text: a TEXT column (MEDIUMTEXT for long text).
+const ENCRYPTABLE = ['varchar', 'text', 'longtext'];
 function sqlType(c) {
+  if (c.encrypted && ENCRYPTABLE.indexOf(c.type) >= 0) return c.type === 'longtext' ? 'MEDIUMTEXT' : 'TEXT';
   switch (c.type) {
     case 'int': return 'INT(11)';
     case 'bigint': return 'BIGINT(20)';
@@ -51,6 +60,13 @@ function sqlType(c) {
     case 'datetime': return 'DATETIME';
     case 'boolean': return 'TINYINT(1)';
     case 'json': return 'TEXT';
+    case 'time': return 'TIME';
+    case 'enum': return 'ENUM(' + (Array.isArray(c.values) ? c.values : []).map((v) => mysql.escape(String(v))).join(',') + ')';
+    case 'uuid': return 'CHAR(36)';
+    case 'binary': return 'MEDIUMBLOB';
+    case 'geopoint': return 'VARCHAR(40)';
+    case 'file': return 'INT(10) UNSIGNED';
+    case 'signature': return 'MEDIUMBLOB';
     default: throw new Error('Unknown type ' + c.type);
   }
 }
@@ -152,6 +168,21 @@ function validate(content) {
       if (c.primary) pk++;
       if (c.autoIncrement && (['int', 'bigint'].indexOf(c.type) < 0 || !c.primary)) errors.push(cw + ': auto increment needs an int/bigint primary key');
       if (c.primary && TEXTISH.indexOf(c.type) >= 0) errors.push(cw + ': text columns cannot be primary keys');
+      if (c.type === 'enum') {
+        const vals = Array.isArray(c.values) ? c.values : [];
+        if (!vals.length || vals.length > 100) errors.push(cw + ': a choice list needs 1 to 100 values');
+        if (vals.some((v) => typeof v !== 'string' || !v.trim() || v.length > 64 || v !== v.trim())) errors.push(cw + ': each choice is a text of 1 to 64 characters without spaces at the ends');
+        if (new Set(vals.map((v) => String(v).toLowerCase())).size !== vals.length) errors.push(cw + ': the choices must be different');
+        if (hasDefault(c) && vals.indexOf(String(c.default)) < 0) errors.push(cw + ': the default must be one of the choices');
+      }
+      if (NO_DEFAULT.indexOf(c.type) >= 0 && c.default !== undefined && c.default !== null && c.default !== '') errors.push(cw + ': a ' + c.type + ' column has no default' + (c.type === 'uuid' ? ' (a new row gets a new UUID)' : ''));
+      if (c.type === 'time' && hasDefault(c) && !/^-?\d{1,3}:[0-5]\d(:[0-5]\d)?$/.test(String(c.default))) errors.push(cw + ': the default time is HH:MM or HH:MM:SS');
+      if (c.encrypted) {
+        if (ENCRYPTABLE.indexOf(c.type) < 0) errors.push(cw + ': only text columns (varchar, text, long text) can be encrypted');
+        else if (c.primary || c.unique) errors.push(cw + ': an encrypted column cannot be a key or unique (its stored values differ each time)');
+        else if (hasDefault(c)) errors.push(cw + ': an encrypted column has no default');
+        else if ((t.indexes || []).some((ix) => ix && Array.isArray(ix.columns) && ix.columns.indexOf(c.name) >= 0)) errors.push(cw + ': an encrypted column cannot be in an index');
+      }
       renamesOf(c).forEach((o) => { if (!COL_RE.test(o) || o === c.name) errors.push(cw + ': renamed from ' + o + ' is not a valid earlier name'); });
     });
     cols.forEach((c) => renamesOf(c).forEach((o) => { if (cn.has(o)) errors.push(where + ': column ' + c.name + ' is renamed from ' + o + ', which is still in the model'); }));
@@ -171,13 +202,26 @@ function validate(content) {
     const fc = (ft.columns || []).find((c) => c.name === r.from.column); const tc = (tt.columns || []).find((c) => c.name === r.to.column);
     if (!fc || !tc) { errors.push(w + ' refers to an unknown column'); return; }
     if (!tc.primary && !tc.unique) errors.push(w + ': ' + tt.name + '.' + tc.name + ' must be a primary key or unique');
+    if (r.kind !== undefined && REL_KINDS.indexOf(r.kind) < 0) errors.push(w + ': the relationship type must be ' + REL_KINDS.join(' or '));
+    if (r.onDelete !== undefined && ON_DELETE.indexOf(r.onDelete) < 0) errors.push(w + ': on delete must be ' + ON_DELETE.join(' or '));
+    if (r.kind === 'one-to-one' && !fc.primary && !fc.unique) errors.push(w + ': one-to-one needs ' + ft.name + '.' + fc.name + ' to be unique');
     if (TYPES.indexOf(fc.type) >= 0 && TYPES.indexOf(tc.type) >= 0 && (sqlType(fc) !== sqlType(tc) || !!fc.unsigned !== !!tc.unsigned)) errors.push(w + ': ' + ft.name + '.' + fc.name + ' and ' + tt.name + '.' + tc.name + ' must have the same type');
+  });
+  // A link table of a many-to-many relationship: two relationships out of it, their columns its whole primary key.
+  m.tables.filter((t) => t && t.junction).forEach((t) => {
+    const pk = (t.columns || []).filter((c) => c.primary).map((c) => c.name);
+    const out = (m.relations || []).filter((r) => r && r.from && r.from.table === t.name);
+    if (out.length !== 2 || pk.length !== 2 || out.some((r) => pk.indexOf(r.from.column) < 0) || out[0].from.column === out[1].from.column) {
+      errors.push('Table ' + t.name + ' links two tables (many-to-many): it needs two relationships, one to each table, whose columns are its primary key');
+    }
   });
   if (!errors.length) validateViews(m, tables, errors);
   if (!errors.length) rules.validate(m, tables, errors);
   return errors;
 }
 
+const REL_KINDS = ['many-to-one', 'one-to-one'];
+const ON_DELETE = ['restrict', 'cascade'];
 function fkName(r) { return ('fk_' + r.from.table + '_' + r.from.column).slice(0, 64); }
 function uqName(c) { return ('uq_' + c.name).slice(0, 64); }
 
@@ -192,7 +236,7 @@ function createTableSql(t) {
 
 function relationSql(r) {
   return 'ALTER TABLE ' + q(physical(r.from.table)) + ' ADD CONSTRAINT ' + q(fkName(r)) + ' FOREIGN KEY (' + q(r.from.column) + ') REFERENCES ' +
-    q(physical(r.to.table)) + ' (' + q(r.to.column) + ') ON DELETE RESTRICT ON UPDATE CASCADE;';
+    q(physical(r.to.table)) + ' (' + q(r.to.column) + ') ON DELETE ' + (r.onDelete === 'cascade' ? 'CASCADE' : 'RESTRICT') + ' ON UPDATE CASCADE;';
 }
 
 // SELECT of a view. Every name was validated against the model; values are escaped.
@@ -257,6 +301,8 @@ async function existingRelations() {
 // ---- column changes ----
 // Parsed MySQL column type: { base, len, p, s, unsigned }
 function parseType(t) {
+  const e = /^enum\((.*)\)$/i.exec(String(t));
+  if (e) return { base: 'enum', vals: e[1].split(/,(?=')/).map((x) => x.replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase()) };
   const m = /^([a-z]+)(?:\((\d+)(?:,(\d+))?\))?( unsigned)?/.exec(String(t).toLowerCase());
   if (!m) return { base: String(t) };
   return { base: m[1], len: m[2] ? Number(m[2]) : null, p: m[2] ? Number(m[2]) : null, s: m[3] ? Number(m[3]) : 0, unsigned: !!m[4] };
@@ -264,15 +310,17 @@ function parseType(t) {
 function modelType(c) { return parseType(sqlType(c).toLowerCase() + (c.unsigned && (c.type === 'int' || c.type === 'bigint') ? ' unsigned' : '')); }
 
 const INTS = { tinyint: [[-128, 127], [0, 255], 3], int: [[-2147483648, 2147483647], [0, 4294967295], 10], bigint: [['-9223372036854775808', '9223372036854775807'], [0, '18446744073709551615'], 19] };
-const STRINGS = { varchar: 1, text: 2, mediumtext: 3 };
+const STRINGS = { varchar: 1, char: 1, text: 2, mediumtext: 3 };
 function isInt(t) { return !!INTS[t.base]; }
 function isBool(t) { return t.base === 'tinyint' && t.len === 1; }
 function intRange(t) { return INTS[t.base][t.unsigned ? 1 : 0]; }
 function bytesMax(t) { return t.base === 'text' ? 65535 : t.base === 'mediumtext' ? 16777215 : null; }
 function sameType(a, b) {
   if (isInt(a) && isInt(b)) return a.base === b.base && a.unsigned === b.unsigned && isBool(a) === isBool(b);
-  return a.base === b.base && (a.base === 'varchar' ? a.len === b.len : a.base === 'decimal' ? a.p === b.p && a.s === b.s : true);
+  if (a.base === 'enum' && b.base === 'enum') return a.vals.join('\u0001') === b.vals.join('\u0001');
+  return a.base === b.base && (a.base === 'varchar' || a.base === 'char' ? a.len === b.len : a.base === 'decimal' ? a.p === b.p && a.s === b.s : true);
 }
+const sqlList = (vals) => vals.map((v) => mysql.escape(v)).join(', ');
 
 // How to change a column of type `from` to `to`: { safe: true } | { check: <SQL condition of rows that would change>, what }
 // | { manual: reason }. The condition uses {c} for the column.
@@ -309,9 +357,26 @@ function typeChange(from, to) {
     if (isInt(from) || from.base === 'decimal') return { check: 'CAST(CAST(' + C + ' AS CHAR) + 0e0 AS DECIMAL(65,30)) <> ' + C, what: 'values a floating point number cannot hold exactly' };
     return { manual: 'a ' + from.base + ' column cannot become a floating point number automatically' };
   }
+  if (to.base === 'enum') {
+    if (from.base === 'enum' && from.vals.every((v) => to.vals.indexOf(v) >= 0)) return { safe: true };
+    if (STRINGS[from.base] || from.base === 'enum') return { check: C + ' NOT IN (' + sqlList(to.vals) + ')', what: 'values that are not one of the choices (' + to.vals.join(', ') + ')' };
+    return { manual: 'a ' + from.base + ' column cannot become a choice list automatically' };
+  }
+  if (to.base === 'time') {
+    if (STRINGS[from.base]) return { check: "TRIM(" + C + ") NOT REGEXP '^-?[0-9]{1,3}:[0-5][0-9](:[0-5][0-9])?$'", what: 'texts that are not times (HH:MM:SS)' };
+    return { manual: 'a ' + from.base + ' column cannot become a time automatically' };
+  }
+  if (to.base === 'mediumblob') {
+    if (STRINGS[from.base]) return { safe: true };
+    return { manual: 'a ' + from.base + ' column cannot become binary data automatically' };
+  }
+  if (STRINGS[to.base] && from.base === 'enum') {
+    const longest = Math.max.apply(null, from.vals.map((v) => v.length));
+    return to.base === 'varchar' || to.base === 'char' ? (longest <= to.len ? { safe: true } : { check: 'CHAR_LENGTH(' + C + ') > ' + to.len, what: 'values longer than ' + to.len + ' characters' }) : { safe: true };
+  }
   if (STRINGS[to.base]) {
-    if (to.base === 'varchar' && from.base === 'varchar' && from.len <= to.len) return { safe: true };
-    if (to.base === 'varchar') return { check: 'CHAR_LENGTH(' + C + ') > ' + to.len, what: 'values longer than ' + to.len + ' characters' };
+    if ((to.base === 'varchar' || to.base === 'char') && (from.base === 'varchar' || from.base === 'char') && from.len <= to.len) return { safe: true };
+    if (to.base === 'varchar' || to.base === 'char') return { check: 'CHAR_LENGTH(' + C + ') > ' + to.len, what: 'values longer than ' + to.len + ' characters' };
     if (STRINGS[from.base] && bytesMax(from) !== null && bytesMax(from) > bytesMax(to)) return { check: 'LENGTH(' + C + ') > ' + bytesMax(to), what: 'values larger than ' + bytesMax(to) + ' bytes' };
     return { safe: true };
   }
@@ -485,7 +550,17 @@ async function plan(content) {
   }
   const ruled = await rules.plan(content);
   ruled.forEach((x) => changes.push({ table: x.table.slice(PREFIX.length), change: x.change }));
-  return { errors: [], statements, warnings, changes, views, rules: ruled, backupNeeded };
+  // uuid and geopoint columns: recorded in datamodel_columns (rewritten for every table of the model).
+  const semantics = [];
+  content.tables.forEach((t) => (t.columns || []).forEach((c) => {
+    if (SEMANTIC.indexOf(c.type) >= 0) semantics.push({ table: physical(t.name), column: c.name, semantic: c.type });
+    else if (c.encrypted && ENCRYPTABLE.indexOf(c.type) >= 0) semantics.push({ table: physical(t.name), column: c.name, semantic: 'encrypted' });
+  }));
+  const tableNames = content.tables.map((t) => physical(t.name));
+  const knownSem = tableNames.length ? await db.query('SELECT table_name AS t, column_name AS c, semantic AS s FROM datamodel_columns WHERE table_name IN (?)', [tableNames]) : [];
+  const key = (x) => x.table + '.' + x.column + '=' + x.semantic;
+  const semanticsChanged = knownSem.map((r) => key({ table: r.t, column: r.c, semantic: r.s })).sort().join('|') !== semantics.map(key).sort().join('|');
+  return { errors: [], statements, warnings, changes, views, rules: ruled, backupNeeded, semantics, semanticTables: tableNames, semanticsChanged };
 }
 
 // opts: { backup: async () => {} called before the first statement when existing rows change, model: resource code,
@@ -494,7 +569,7 @@ async function apply(content, opts) {
   const o = opts || {};
   const p = await plan(content);
   if (p.errors.length) return Object.assign(p, { applied: 0 });
-  if (!p.statements.length && !p.rules.length) return Object.assign(p, { applied: 0 });
+  if (!p.statements.length && !p.rules.length && !p.semanticsChanged) return Object.assign(p, { applied: 0 });
   if (p.backupNeeded && o.backup) {
     try { p.backup = await o.backup(); } catch (e) { return Object.assign(p, { applied: 0, failed: { statement: '(backup before changing existing rows)', error: e.message } }); }
   }
@@ -515,6 +590,10 @@ async function apply(content, opts) {
         [v.name, v.label, v.key, v.sha, o.model || null]);
       }
       if (!failed) await rules.save(p.rules, { model: o.model, owner: o.owner }, tx);
+      if (!failed && p.semanticTables.length) {
+        await tx.query('DELETE FROM datamodel_columns WHERE table_name IN (?)', [p.semanticTables]);
+        for (const x of p.semantics) await tx.query('INSERT INTO datamodel_columns (table_name, column_name, semantic) VALUES (?, ?, ?)', [x.table, x.column, x.semantic]);
+      }
     } finally { await tx.query('SET SESSION sql_mode = ?', [before]); }
   });
   rules.invalidate();

@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
+const rateLimit = require('../core/ratelimit');
 const config = require('../core/config');
 const paths = require('../core/paths');
 const log = require('../core/logger').child('API');
@@ -38,22 +39,42 @@ function securityHeaders(req, res, next) {
   next();
 }
 
+// Versioned REST API: /api/v1/... is version 1, the current one; /api/... stays the same version 1 for existing
+// clients. Every API answer names its version (header X-Eagle-API-Version); other versions are refused clearly.
+const API_VERSIONS = [1];
+function apiVersion(req, res, next) {
+  const m = /^\/api\/v(\d+)(\/.*|$)/.exec(req.url);
+  if (m) {
+    const v = Number(m[1]);
+    if (API_VERSIONS.indexOf(v) < 0) { res.status(404).json({ error: 'API version ' + v + ' is not supported (supported: ' + API_VERSIONS.join(', ') + ')' }); return; }
+    req.url = '/api' + (m[2] || '/');
+  }
+  if (req.url === '/api' || req.url.indexOf('/api/') === 0) res.setHeader('X-Eagle-API-Version', String(API_VERSIONS[API_VERSIONS.length - 1]));
+  next();
+}
+
 function create(kind) {
   const app = express();
   app.disable('x-powered-by');
   app.set('etag', false);
+  app.use(apiVersion);
   app.use(securityHeaders);
+  app.use(require('../core/tls').guard);
   app.use(auth.networkFilter);
   if (kind === 'api') app.use(cors);
   app.use('/api/packages/import', express.text({ type: '*/*', limit: '50mb' }));
   app.use('/api/settings/import', express.text({ type: '*/*', limit: '1mb' }));
+  app.use('/api/security/advisories', express.text({ type: '*/*', limit: '100mb' })); // advisory databases are large
+  app.use('/api/documents', express.json({ limit: '36mb' })); // uploads: 25 MB files as base64
   app.use(express.json({ limit: '5mb' }));
 
   app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  app.use('/api', rateLimit.perIp); // core/ratelimit.js: per address, sign-in, per user
   app.use('/api', require('./public'));
   app.use('/api', require('./license'));
-  app.use('/api/auth', license.requireLicense, require('./auth'));
+  app.use('/api/auth', rateLimit.signIn, license.requireLicense, require('./auth'));
   app.use('/api', auth.authenticate);
+  app.use('/api', rateLimit.perUser);
   app.use('/api', license.requireRole);
   app.use('/api', require('./dashboard'));
   app.use('/api', require('./ecu'));
@@ -61,6 +82,13 @@ function create(kind) {
   app.use('/api', require('./services'));
   app.use('/api', require('./projects'));
   app.use('/api', require('./resources'));
+  app.use('/api', require('./datasources'));
+  app.use('/api', require('./documents'));
+  app.use('/api', require('./reports'));
+  app.use('/api', require('./access-policies'));
+  app.use('/api', require('./ai'));
+  app.use('/api', require('./docs'));
+  app.use('/api', require('./performance'));
   app.use('/api', require('./devices'));
   app.use('/api', require('./cps-programs'));
   app.use('/api', require('./models'));

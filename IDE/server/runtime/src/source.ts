@@ -3,11 +3,13 @@
 // what the application declares. Activities run on Eagle Engine; offline, the ones the application allows are queued.
 import type { InterfaceSource } from '@shared/interface';
 import { get, post, put, del, isOnline, ApiError } from './conn';
-import { LocalDb, TableMeta } from './local';
+import { LocalDb, TableMeta, SyncReport } from './local';
+import { toast } from './ui';
 
 export interface Screen {
   id: string; title?: string; icon?: string; type: string;
   table?: string; columns?: string[]; filters?: any[]; orderBy?: string; desc?: boolean; create?: boolean; edit?: boolean; delete?: boolean; pageSize?: number;
+  board?: { column: string; title?: string }; calendar?: { column: string; title?: string };
   form?: string; activity?: string; program?: string; model?: string;
   modelMeta?: { code: string; name: string; description?: string | null; algorithm: string; version: number; task: string | null; target: string | null; features: { name: string; label: string; type: string }[] };
   meta?: TableMeta; resource?: { code: string; name: string; version: number; content: any }; activityMeta?: { code: string; name: string; description?: string; inputArgs: any[]; outputArgs: any[] };
@@ -62,6 +64,11 @@ export class AppSource {
     if (spec && this.isLocal(spec.table)) return this.local!.query(spec);
     return post(this.base() + '/query', spec);
   }
+
+  // The report as an Excel workbook or CSV file, made by Eagle Engine (groups, totals, pivot sheet).
+  exportReport(body: { content: any; title: string; params: Record<string, string>; format: 'xlsx' | 'csv' }) {
+    return post<{ name: string; mime: string; base64: string; rows: number; more: boolean }>(this.base() + '/reports/export', body);
+  }
   async insert(table: string, values: any) {
     if (this.isLocal(table)) { const r = this.local!.insert(table, values); this.kick(); return r; }
     return post(this.base() + '/data/' + encodeURIComponent(table), { values });
@@ -93,6 +100,16 @@ export class AppSource {
   readable(): string[] { return Array.from(new Set(this.def.rights.read.concat(this.local ? Object.keys((this.local as any).meta.tables || {}) : []))).sort(); }
 
   // State changes go to Eagle Engine (it checks the permission and guard and logs them): they need a connection.
+  // A document and its lines saved together on Eagle Engine (online only: the lines and their totals are one change).
+  async saveDocument(table: string, key: any, values: any, lines: Record<string, { insert?: any[]; update?: { key: any; values: any }[]; delete?: any[] }>) {
+    if (this.isLocal(table)) throw new ApiError(409, 'A document with lines is saved on Eagle Engine: connect to save it');
+    return post<{ key: any }>(this.base() + '/doc/' + encodeURIComponent(table), { key, values, lines });
+  }
+  // Amend a cancelled document: Eagle Engine copies it with its lines into a new draft (online only).
+  async amend(table: string, key: any): Promise<{ key: any; from: any }> {
+    if (!isOnline()) throw new Error('Amending needs a connection to Eagle Engine');
+    return post<{ key: any; from: any }>(this.base() + '/data/' + encodeURIComponent(table) + '/amend', { key });
+  }
   async transition(table: string, key: any, name: string, note?: string) {
     if (!isOnline()) throw new Error('Changing the state needs a connection to Eagle Engine');
     const r = await post(this.base() + '/data/' + encodeURIComponent(table) + '/transition', { key, transition: name, note });
@@ -103,7 +120,7 @@ export class AppSource {
     return get(this.base() + '/data/' + encodeURIComponent(table) + '/history?key=' + encodeURIComponent(typeof key === 'object' ? JSON.stringify(key) : String(key)));
   }
   // Sends what the device has queued, if the server can be reached.
-  kick() { if (this.local && isOnline()) this.local.sync(this.def.code).catch(() => undefined); }
+  kick() { if (this.local && isOnline()) this.local.sync(this.def.code).then(announce).catch(() => undefined); }
 
   canQueue(code: string) { return !!this.local && !!this.def.offline.enabled && (this.def.offline.activities || []).indexOf(code) >= 0; }
 
@@ -156,4 +173,12 @@ export function labelColumn(meta: TableMeta | null): string | null {
   for (const n of ['name', 'title', 'label', 'description', 'code']) if (names.indexOf(n) >= 0) return n;
   const t = meta.columns.find((c) => ['varchar', 'char', 'text'].indexOf(c.type) >= 0 && !c.primary);
   return t ? t.name : null;
+}
+
+// What a synchronization did, told to the user whichever way it started (the app, a save, the Sync screen): the
+// same message is not shown twice at once.
+export function announce(rep: SyncReport) {
+  if (rep.conflicts) toast(rep.conflicts + ' change(s) conflict with the server: see Sync', 'error');
+  else if (rep.rejected) toast(rep.rejected + ' change(s) refused by the server: see Sync', 'error');
+  else if (rep.applied || rep.runs) toast('Sent ' + (rep.applied + rep.runs) + ' change(s) to the server', 'ok');
 }

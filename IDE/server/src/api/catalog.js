@@ -7,6 +7,7 @@ const argsLib = require('../ecu/args');
 const handlers = require('../ecu/handlers');
 const scriptRunner = require('../ecu/script-runner');
 const workflowEngine = require('../ecu/workflow-engine');
+const bpmn = require('../ecu/bpmn');
 const grantsLib = require('../ecu/grants');
 const auth = require('../security/auth');
 const audit = require('../security/audit');
@@ -257,6 +258,30 @@ r.post('/workflows/validate', P('workflows.view'), (req, res) => {
   const errors = workflowEngine.validate((req.body || {}).definition);
   res.json({ ok: !errors.length, errors });
 });
+
+// BPMN 2.0 interchange (Camunda / Axelor / bpmn.io modelers): a .bpmn file becomes a definition the designer opens
+// (saved as usual), and a workflow is written as .bpmn with its diagram.
+r.post('/workflows/from-bpmn', P('workflows.view'), (req, res) => {
+  const text = (req.body || {}).xml;
+  if (typeof text !== 'string' || !text.trim()) throw badRequest('Send the BPMN file as xml');
+  let out;
+  try { out = bpmn.importBpmn(text); } catch (e) { throw badRequest('Not a BPMN file: ' + e.message); }
+  res.json(Object.assign(out, { errors: workflowEngine.validate(out.definition) }));
+});
+
+r.post('/workflows/to-bpmn', P('workflows.view'), (req, res) => {
+  const b = req.body || {};
+  const errors = workflowEngine.validate(b.definition);
+  if (errors.length) throw badRequest('Workflow definition has errors', errors);
+  res.json({ xml: bpmn.exportBpmn(b.definition, { processId: b.code || 'Process_1', name: b.name || b.code || '' }) });
+});
+
+r.get('/workflows/:id(\\d+)/bpmn', P('workflows.view'), wrap(async (req, res) => {
+  const t = await db.one(wfSelect + ' WHERE t.id = ?', [req.params.id]);
+  if (!t) throw notFound('Workflow');
+  res.type('application/xml').set('Content-Disposition', 'attachment; filename="' + t.code + '.bpmn"')
+    .send(bpmn.exportBpmn(db.parse(t.definition, { nodes: [], flows: [] }), { processId: t.code, name: t.name }));
+}));
 
 async function wfFields(b) {
   const o = common(b);

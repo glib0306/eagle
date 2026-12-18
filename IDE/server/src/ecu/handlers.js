@@ -62,12 +62,14 @@ register('common.assignTask', {
     { name: 'activityCode', type: 'string', default: '' },
     { name: 'input', type: 'object', default: {} },
     { name: 'priority', type: 'string', default: 'normal' },
-    { name: 'dueMinutes', type: 'number', default: 0 }
+    { name: 'dueMinutes', type: 'number', default: 0 },
+    { name: 'escalateMinutes', type: 'number', default: 0 },
+    { name: 'escalateTo', type: 'string', default: '' }
   ],
   run: async (input, ctx) => {
     const t = await require('../terminal/tasks').create({
       kind: input.kind, title: input.title || undefined, description: input.description || undefined, activityCode: input.activityCode || null,
-      input: input.input, priority: input.priority, assignee: input.assignee, dueMinutes: input.dueMinutes, vars: input.input,
+      input: input.input, priority: input.priority, assignee: input.assignee, dueMinutes: input.dueMinutes, escalateMinutes: input.escalateMinutes, escalateTo: input.escalateTo || null, vars: input.input,
       sourceType: ctx.triggerType === 'event' ? 'event' : 'process', sourceRef: 'execution#' + ctx.executionId, createdBy: ctx.user && ctx.user.username
     });
     ctx.log('info', 'Task ' + t.taskNo + ' assigned to ' + input.assignee);
@@ -137,7 +139,14 @@ register('data.query', {
   inputs: [{ name: 'table', type: 'string', required: true }, { name: 'fields', type: 'array', default: [] }, { name: 'filters', type: 'array', default: [] },
     { name: 'groupBy', type: 'array', default: [] }, { name: 'aggregates', type: 'array', default: [] }, { name: 'orderBy', type: 'string', default: '' },
     { name: 'desc', type: 'boolean', default: false }, { name: 'limit', type: 'integer', default: 1000 }, { name: 'offset', type: 'integer', default: 0 }],
-  run: async (input) => appdata.query(Object.assign({}, input, { orderBy: input.orderBy || undefined }))
+  run: async (input, ctx) => appdata.query(Object.assign({}, input, { orderBy: input.orderBy || undefined }), { rowUser: actor(ctx) })
+});
+
+register('decision.evaluate', {
+  domain: 'common',
+  description: 'Runs a decision table (DMN) on a context and returns its result and the matched rules',
+  inputs: [{ name: 'decision', type: 'string', required: true }, { name: 'context', type: 'object', default: {} }],
+  run: async (input) => require('../resources/decisions').evaluate(input.decision, input.context)
 });
 
 register('data.insert', {
@@ -212,9 +221,10 @@ register('model.predict', {
 });
 
 function get(name) { return registry.get(name) || null; }
+function unregister(name) { return registry.delete(name); }
 
 function list() {
-  return Array.from(registry.values()).map((h) => ({ name: h.name, domain: h.domain, description: h.description, permission: h.permission || null, inputs: h.inputs }));
+  return Array.from(registry.values()).map((h) => ({ name: h.name, domain: h.domain, description: h.description, permission: h.permission || null, inputs: h.inputs, plugin: h.plugin || null }));
 }
 
-module.exports = { register, get, list };
+module.exports = { register, unregister, get, list };

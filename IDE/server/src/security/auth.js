@@ -32,13 +32,15 @@ function tokenFrom(req) {
   return null;
 }
 
+const { EFFECTIVE_ROLES: ER } = require('./roles-sql');
+
 async function loadUser(userId) {
   const hit = userCache.get(userId);
   if (hit && Date.now() - hit.at < 15000) return hit.user;
-  const u = await db.one('SELECT id, username, display_name, email, is_active, must_change_password FROM users WHERE id = ?', [userId]);
+  const u = await db.one('SELECT id, username, display_name, email, is_active, must_change_password, mfa_enabled, auth_source FROM users WHERE id = ?', [userId]);
   if (!u) return null;
-  const roles = await db.query('SELECT r.id, r.code, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.is_active = 1', [userId]);
-  const perms = await db.query('SELECT DISTINCT rp.permission_code AS code FROM user_roles ur JOIN roles r ON r.id = ur.role_id AND r.is_active = 1 JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = ?', [userId]);
+  const roles = await db.query('SELECT r.id, r.code, r.name FROM ' + ER + ' ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.is_active = 1 ORDER BY r.id', [userId]);
+  const perms = await db.query('SELECT DISTINCT rp.permission_code AS code FROM ' + ER + ' ur JOIN roles r ON r.id = ur.role_id AND r.is_active = 1 JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = ?', [userId]);
   const user = {
     id: u.id,
     username: u.username,
@@ -46,6 +48,8 @@ async function loadUser(userId) {
     email: u.email,
     active: !!u.is_active,
     mustChangePassword: !!u.must_change_password,
+    mfaEnabled: !!u.mfa_enabled,
+    authSource: u.auth_source || 'local',
     roles: roles.map((r) => ({ id: r.id, code: r.code, name: r.name })),
     permissions: perms.map((p) => p.code)
   };
@@ -105,33 +109,98 @@ async function login(req, username, password, client) {
     await audit.violation(req, 'auth.login.throttled', { username: uname, details: 'Too many failed logins from this address' });
     throw new HttpError(429, 'Too many failed login attempts from this address. Try again later.');
   }
-  const u = await db.one('SELECT id, username, password_hash, is_active, locked_until, locked_until > UTC_TIMESTAMP(3) AS locked FROM users WHERE username = ?', [uname]);
+  const u = await db.one('SELECT id, username, password_hash, auth_source, is_active, mfa_enabled, locked_until, locked_until > UTC_TIMESTAMP(3) AS locked FROM users WHERE username = ?', [uname]);
   const fail = async (reason, message) => {
     await db.query('INSERT INTO login_attempts (username, ip, success) VALUES (?, ?, 0)', [uname, ip]);
     await audit.record(req, 'auth.login', { username: uname, category: 'violation', outcome: 'failure', details: reason });
     throw new HttpError(401, message || 'Invalid username or password');
   };
+  const countFailure = async (id) => {
+    const res = await db.one('SELECT failed_logins + 1 AS n FROM users WHERE id = ?', [id]);
+    if (Number(res.n) >= sec.maxLoginAttempts) {
+      await db.query('UPDATE users SET failed_logins = 0, locked_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id = ?', [sec.lockoutMinutes, id]);
+      await audit.violation(req, 'auth.account.locked', { username: uname, resourceType: 'user', resourceId: id });
+    } else {
+      await db.query('UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ?', [id]);
+    }
+  };
+  // Accounts from the local directory (and unknown names, when directory sign-in is on) are checked there.
+  const directory = require('./directory');
+  if (directory.settings().enabled && (!u || u.auth_source === 'directory')) {
+    if (u && u.locked) return fail('account locked', 'Account is locked after too many failed attempts. Try again later or ask an administrator to unlock it.');
+    let info;
+    try { info = await directory.verify(uname, String(password || '')); } catch (e) {
+      if (u && /password refused/.test(e.message)) await countFailure(u.id);
+      if (!u) await passwords.dummyVerify(password);
+      return fail('directory: ' + e.message, /reach|answer|closed|service account|address|allowed networks/.test(e.message) ? 'The directory server could not check the password. Try again later or ask your administrator.' : undefined);
+    }
+    const du = await directory.provision(uname, info);
+    if (!du) return fail('directory user without an account', 'Your directory account has no Eagle IIMS account yet. Ask your administrator.');
+    if (du.created) await audit.record(req, 'auth.directory.user_created', { username: uname, category: 'change', resourceType: 'user', resourceId: du.id, details: { dn: info.dn, roles: du.roles || [] } });
+    if (!du.is_active) return fail('inactive account', 'Account is deactivated');
+    if (du.mfa_enabled) {
+      await audit.record(req, 'auth.login.mfa_challenge', { username: uname, resourceType: 'user', resourceId: du.id, details: { client: client || 'console', directory: true } });
+      return { mfaRequired: true, mfaToken: require('./mfa').challenge(du.id, client || 'console') };
+    }
+    return finishLogin(req, { id: du.id, username: uname, auth_source: 'directory' }, client);
+  }
   if (!u) { await passwords.dummyVerify(password); return fail('unknown user'); }
   if (u.locked) return fail('account locked', 'Account is locked after too many failed attempts. Try again later or ask an administrator to unlock it.');
   const ok = await passwords.verify(password, u.password_hash);
   if (!ok) {
-    const res = await db.one('SELECT failed_logins + 1 AS n FROM users WHERE id = ?', [u.id]);
-    if (Number(res.n) >= sec.maxLoginAttempts) {
-      await db.query('UPDATE users SET failed_logins = 0, locked_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id = ?', [sec.lockoutMinutes, u.id]);
-      await audit.violation(req, 'auth.account.locked', { username: uname, resourceType: 'user', resourceId: u.id });
-    } else {
-      await db.query('UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ?', [u.id]);
-    }
+    await countFailure(u.id);
     return fail('bad password');
   }
   if (!u.is_active) return fail('inactive account', 'Account is deactivated');
+  // Two-step sign-in: the password was right; the session comes once the code from the user's app is right too.
+  if (u.mfa_enabled) {
+    await audit.record(req, 'auth.login.mfa_challenge', { username: uname, resourceType: 'user', resourceId: u.id, details: { client: client || 'console' } });
+    return { mfaRequired: true, mfaToken: require('./mfa').challenge(u.id, client || 'console') };
+  }
+  return finishLogin(req, u, client);
+}
+
+// Second step: the code from the authenticator app (or a recovery code) for a challenge from login(). Wrong codes count
+// like wrong passwords (the account locks after the same number of failures).
+async function loginMfa(req, mfaToken, code) {
+  const mfa = require('./mfa');
+  const sec = config.get().security;
+  const ip = audit.clientIp(req);
+  const c = mfa.pending(mfaToken);
+  if (!c) throw new HttpError(401, 'The sign-in has expired. Enter the user name and password again.');
+  const u = await db.one('SELECT id, username, is_active, locked_until > UTC_TIMESTAMP(3) AS locked FROM users WHERE id = ?', [c.userId]);
+  if (!u || !u.is_active || u.locked) { c.done(); throw new HttpError(401, u && u.locked ? 'Account is locked after too many failed attempts. Try again later or ask an administrator to unlock it.' : 'Account is deactivated'); }
+  const how = await mfa.verify(u.id, code);
+  if (!how) {
+    const left = c.fail();
+    await db.query('INSERT INTO login_attempts (username, ip, success) VALUES (?, ?, 0)', [u.username, ip]);
+    const res = await db.one('SELECT failed_logins + 1 AS n FROM users WHERE id = ?', [u.id]);
+    if (Number(res.n) >= sec.maxLoginAttempts) {
+      await db.query('UPDATE users SET failed_logins = 0, locked_until = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id = ?', [sec.lockoutMinutes, u.id]);
+      await audit.violation(req, 'auth.account.locked', { username: u.username, resourceType: 'user', resourceId: u.id });
+      c.done();
+    } else {
+      await db.query('UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ?', [u.id]);
+    }
+    await audit.record(req, 'auth.login', { username: u.username, category: 'violation', outcome: 'failure', details: 'wrong two-step code' });
+    throw new HttpError(401, left > 0 ? 'The code is not right. Enter the 6-digit code the app shows now, or a recovery code.' : 'Too many wrong codes. Enter the user name and password again.');
+  }
+  c.done();
+  if (how === 'recovery') await audit.record(req, 'auth.mfa.recovery_used', { username: u.username, resourceType: 'user', resourceId: u.id });
+  return finishLogin(req, u, c.client, how);
+}
+
+async function finishLogin(req, u, client, mfaMethod) {
+  const sec = config.get().security;
+  const ip = audit.clientIp(req);
+  const uname = u.username;
   await db.query('UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = UTC_TIMESTAMP(3), last_login_ip = ? WHERE id = ?', [ip, u.id]);
   await db.query('INSERT INTO login_attempts (username, ip, success) VALUES (?, ?, 1)', [uname, ip]);
-  if (await require('./password-history').expireIfOld(u.id, sec)) { invalidateUser(u.id); await audit.record(req, 'auth.password.expired', { username: uname, resourceType: 'user', resourceId: u.id }); }
+  if (u.auth_source !== 'directory' && await require('./password-history').expireIfOld(u.id, sec)) { invalidateUser(u.id); await audit.record(req, 'auth.password.expired', { username: uname, resourceType: 'user', resourceId: u.id }); }
   const token = await createSession(u.id, req, client);
   const user = await loadUser(u.id);
-  await audit.record(req, 'auth.login', { user, category: 'login', details: { client: client || 'console' } });
-  return { token, user };
+  await audit.record(req, 'auth.login', { user, category: 'login', details: mfaMethod ? { client: client || 'console', mfa: mfaMethod } : { client: client || 'console' } });
+  return { token, user, client: client || 'console' };
 }
 
 // ---- middleware ----
@@ -160,11 +229,13 @@ function authenticate(req, res, next) {
 
 function requirePerm() {
   const perms = Array.prototype.slice.call(arguments);
-  return function (req, res, next) {
+  const check = function (req, res, next) {
     if (perms.every((p) => can(req.user, p))) return next();
     audit.violation(req, 'auth.permission.denied', { details: { method: req.method, path: req.originalUrl, required: perms } });
     next(new HttpError(403, 'You do not have permission: ' + perms.join(', ')));
   };
+  check.perms = perms; // read by the API reference (api/docs.js)
+  return check;
 }
 
 function setCookie(res, token, req) {
@@ -186,5 +257,5 @@ async function onlineUsers() {
 
 module.exports = {
   COOKIE, sha256, parseCookies, tokenFrom, loadUser, invalidateUser, can, createSession, resolveSession, destroySession,
-  destroyUserSessions, login, networkFilter, authenticate, requirePerm, setCookie, purgeExpired, onlineUsers
+  destroyUserSessions, login, loginMfa, networkFilter, authenticate, requirePerm, setCookie, purgeExpired, onlineUsers
 };

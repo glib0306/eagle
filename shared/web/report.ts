@@ -2,6 +2,7 @@
 // The IDE's preview / PDF and the Eagle App Runtime use the same functions, so a report prints the same everywhere.
 import { chartSvg } from './charts';
 import { fmtValue } from './form';
+import { pivotOf, pivotLabel } from './pivot';
 
 export interface RCol { field: string; label: string; format?: string; align?: string }
 export interface Filter { column: string; op: string; value: string }
@@ -97,6 +98,19 @@ export function reportHtml(res: { code: string; name: string; domain: string }, 
     rows.forEach((r) => { const k = fmtValue(r[group.field]); if (!by[k]) { by[k] = []; keys.push(k); } by[k].push(r); });
     keys.forEach((k) => { body += '<tr class="grp"><td colspan="' + columns.length + '">' + esc(group.field + ': ' + k) + ' (' + by[k].length + ')</td></tr>' + by[k].map(rowHtml).join('') + (group.subtotals && totals.length ? totalRow(by[k], 'Subtotal', 'sub') : ''); });
   } else body = rows.map(rowHtml).join('');
+  // Pivot table: rows x columns of one value (content.pivot); with "only" it replaces the detail table.
+  const pt = pivotOf(content, data);
+  let pivot = '';
+  if (pt) {
+    const vf = (columns.find((c) => c.field === pt.valueField) || {} as RCol).format;
+    const pf = (v: number | null) => (v === null ? '' : esc(fmt(pt.fn === 'avg' && !vf ? Math.round(v * 100) / 100 : v, pt.fn === 'count' ? 'number' : vf || 'number')));
+    const both = !!pt.colField && pt.totals;
+    pivot = '<table class="pivot"><thead><tr><th>' + esc(pt.rowField + (pt.colField ? ' / ' + pt.colField : '')) + '</th>' +
+      pt.colKeys.map((k) => '<th style="text-align:right">' + esc(pt.colField ? k || '(empty)' : pivotLabel(pt)) + '</th>').join('') + (both ? '<th style="text-align:right">Total</th>' : '') + '</tr></thead><tbody>' +
+      pt.rowKeys.map((r) => '<tr><td>' + esc(r || '(empty)') + '</td>' + pt.colKeys.map((c) => '<td style="text-align:right">' + pf(pt.cell(r, c)) + '</td>').join('') + (both ? '<td style="text-align:right"><b>' + pf(pt.rowTotal(r)) + '</b></td>' : '') + '</tr>').join('') +
+      (pt.totals ? '<tr class="tot"><td>Total</td>' + pt.colKeys.map((c) => '<td style="text-align:right">' + pf(pt.colTotal(c)) + '</td>').join('') + (both ? '<td style="text-align:right">' + pf(pt.grand) + '</td>' : '') + '</tr>' : '') + '</tbody></table>';
+  }
+  const pivotOnly = !!(pt && content.pivot && content.pivot.only);
   const head = '<tr>' + columns.map((c) => '<th' + al(c) + '>' + esc(c.label) + '</th>').join('') + '</tr>';
   const tot = bands.reportFooter.visible && bands.reportFooter.showTotals && totals.length ? totalRow(rows, 'Total', 'tot') : '';
   const ch = chartData.length ? '<div class="chart">' + chartSvg(chart.type, chartData, chart.color, 760, 260, light) + '</div>' : '';
@@ -109,7 +123,7 @@ export function reportHtml(res: { code: string; name: string; domain: string }, 
     (!light && bands.pageHeader.visible && bands.pageHeader.text ? '<div class="ph"><span>' + esc(sub(bands.pageHeader.text)) + '</span></div>' : '') +
     (bands.reportHeader.visible ? '<div class="rh"><div><div class="brand">' + esc(brand || 'Eagle IIMS 2.0') + ' · ' + esc(String(res.domain || 'common').toUpperCase()) + '</div><h1>' + esc(content.title || res.name) + '</h1></div></div>' + (content.subtitle ? '<h2>' + esc(sub(content.subtitle)) + '</h2>' : '') + lines(bands.reportHeader.lines) +
       '<div class="meta">' + esc(res.code) + ' · ' + new Date().toLocaleString() + ' · ' + (data || []).length + ' row(s) · source app_' + esc(src.table || '') + (params.length ? ' · ' + params.map((p0) => esc(p0.label || p0.name) + ': ' + esc(paramValue(content, pv, p0.name))).join(', ') : '') + '</div>' : '') +
-    '<table><thead>' + head + '</thead><tbody>' + body + tot + '</tbody></table>' +
+    (pivotOnly ? '' : '<table><thead>' + head + '</thead><tbody>' + body + tot + '</tbody></table>') + (pivot ? (pivotOnly ? '' : '<h2>Pivot: ' + esc(pivotLabel(pt as any)) + '</h2>') + pivot : '') +
     (bands.reportFooter.visible ? '<div class="rf">' + (bands.reportFooter.showChart ? ch : '') + lines(bands.reportFooter.lines) + '</div>' : '') +
     (!light && bands.pageFooter.visible ? '<div class="pf"><span>' + esc(sub(bands.pageFooter.text)) + '</span><span>' + (bands.pageFooter.pageNumbers ? 'Page 1 of 1' : '') + '</span></div>' : '') +
     '</body></html>';

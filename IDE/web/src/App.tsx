@@ -362,7 +362,7 @@ function Shell() {
       if (e.ctrlKey && e.shiftKey && key === 'p') { e.preventDefault(); openPalette('>'); return; }
       if (e.ctrlKey && !e.shiftKey && key === 'p') { e.preventDefault(); openPalette(''); return; }
       if (e.ctrlKey && e.shiftKey && key === 'o') { e.preventDefault(); ws.popOut(); return; }
-      if (e.key === 'F1') { e.preventDefault(); openPalette('>'); return; }
+      if (e.key === 'F1') { e.preventDefault(); openAdmin(ws, 'docs'); return; }
       if (e.ctrlKey && !e.shiftKey && key === 'n') { e.preventDefault(); setDialog('new'); }
       if (e.ctrlKey && e.shiftKey && key === 'n') { e.preventDefault(); setNotifOpen(!notifOpen); }
       if (e.ctrlKey && e.shiftKey && key === 't') { e.preventDefault(); reopen(); }
@@ -623,7 +623,7 @@ function CommandPalette({ mode, menus, onClose }: { mode: '>' | ''; menus: Recor
 }
 
 const SHORTCUTS: [string, string][] = [
-  ['Ctrl+P', 'Go to anything: projects, designs, studios, administration pages'], ['Ctrl+Shift+P · F1', 'Command palette'],
+  ['Ctrl+P', 'Go to anything: projects, designs, studios, administration pages'], ['Ctrl+Shift+P', 'Command palette'], ['F1', 'Documentation'],
   ['Ctrl+N', 'New item'], ['Ctrl+S', 'Save'], ['Ctrl+Shift+S', 'Save all'], ['Ctrl+W', 'Close tab'], ['Ctrl+Tab · Ctrl+Shift+Tab', 'Next / previous tab'],
   ['Ctrl+\\', 'Split the editor / close the split'], ['Ctrl+Shift+O', 'Move the editor to a new window (closing that window brings it back)'], ['Ctrl+B', 'Show or hide the Solution Explorer'], ['Ctrl+`', 'Show or hide the Output panel'], ['F11', 'Full screen'],
   ['Ctrl+Shift+T', 'Reopen the tab closed last'], ['Ctrl+Shift+N', 'Notifications: messages and open tasks'], ['Ctrl+Shift+A', 'Show or hide the AI assistant'],

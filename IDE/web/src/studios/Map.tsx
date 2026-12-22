@@ -399,7 +399,7 @@ export default function MapDesigner({ res, content, setContent, readOnly, active
 }
 
 interface DataLayer { id: string; name?: string; table: string; lat: string; lng: string; label?: string; colorBy?: string; color?: string; colors?: Record<string, string>; popup?: string[]; filters?: { column: string; op?: string; value?: any }[]; limit?: number }
-const FILTER_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'like', 'null', 'notnull'];
+const FILTER_OPS = [{ value: 'eq', label: '=' }, { value: 'ne', label: '≠' }, { value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'lt', label: '<' }, { value: 'lte', label: '≤' }, { value: 'like', label: 'contains' }, { value: 'null', label: 'is empty' }, { value: 'notnull', label: 'is not empty' }];
 
 function DataLayerProps({ dl, tables, readOnly, onPatch, onDelete }: { dl: DataLayer; tables: string[]; readOnly: boolean; onPatch(p: Partial<DataLayer>): void; onDelete(): void }) {
   const [cols, setCols] = useState<string[]>([]);
@@ -417,8 +417,7 @@ function DataLayerProps({ dl, tables, readOnly, onPatch, onDelete }: { dl: DataL
         <Field label="Colour by"><Select value={dl.colorBy || ''} placeholder="(one colour)" disabled={readOnly} options={cols} onValue={(v) => onPatch({ colorBy: v || undefined })} /></Field>
       </div>
       {!dl.colorBy ? <Field label="Colour"><div className="row gap">{COLORS.map((c) => <span key={c} className={'swatch big' + (dl.color === c ? ' on' : '')} style={{ background: c }} onClick={() => !readOnly && onPatch({ color: c })} />)}</div></Field>
-        : <Field label="Colours of values" hint="value=#rrggbb, one per line; other values get a colour of their own"><textarea rows={3} disabled={readOnly} value={Object.keys(dl.colors || {}).map((k) => k + '=' + (dl.colors as any)[k]).join('\n')}
-          onChange={(e) => { const m: Record<string, string> = {}; e.target.value.split('\n').forEach((line) => { const i = line.lastIndexOf('='); if (i > 0 && /^#[0-9a-f]{6}$/i.test(line.slice(i + 1).trim())) m[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }); onPatch({ colors: Object.keys(m).length ? m : undefined }); }} /></Field>}
+        : <Field label="Colours of values" hint="Other values get a colour of their own"><ColourMap value={dl.colors || {}} disabled={readOnly} onValue={(m) => onPatch({ colors: Object.keys(m).length ? m : undefined })} /></Field>}
       <Field label="Popup columns"><div className="chips">{cols.map((c) => { const on = (dl.popup || []).indexOf(c) >= 0; return <label key={c} className={'chip-check' + (on ? ' on' : '')}><input type="checkbox" disabled={readOnly} checked={on} onChange={(e) => onPatch({ popup: e.target.checked ? (dl.popup || []).concat([c]) : (dl.popup || []).filter((x) => x !== c) })} />{c}</label>; })}</div></Field>
       <Field label="Filters">
         <div className="filters">
@@ -471,6 +470,33 @@ function FeatureProps({ f, layers, layerId, readOnly, devices, status, onPatch, 
       ) : <div className="dim small">{f.coords.length} vertices</div>}
       <Field label="Notes"><textarea rows={3} value={f.notes || ''} onChange={(e) => onPatch({ notes: e.target.value })} disabled={readOnly} /></Field>
       {!readOnly ? <Btn kind="danger" small icon="trash" onClick={onDelete}>Delete feature</Btn> : null}
+    </div>
+  );
+}
+
+// The colour of each value of the "Colour by" column: a value, then a swatch or any colour from the picker.
+function ColourMap({ value, onValue, disabled }: { value: Record<string, string>; onValue(m: Record<string, string>): void; disabled?: boolean }) {
+  const [draft, setDraft] = useState('');
+  const keys = Object.keys(value);
+  const set = (k: string, c: string) => onValue(Object.assign({}, value, { [k]: c }));
+  const drop = (k: string) => { const m = Object.assign({}, value); delete m[k]; onValue(m); };
+  const swatches = (cur: string, pick: (c: string) => void) => (
+    <span className="row gap">
+      {COLORS.concat(['#7d8aa5']).map((c) => <span key={c} title={c} className={'swatch' + (cur === c ? ' on' : '')} style={{ background: c }} onClick={() => !disabled && pick(c)} />)}
+      <input type="color" title="Another colour" disabled={disabled} value={/^#[0-9a-f]{6}$/i.test(cur) ? cur : '#2f8cff'} onChange={(e) => pick(e.target.value)} />
+    </span>
+  );
+  return (
+    <div className="colour-map">
+      {keys.map((k) => (
+        <div key={k} className="row gap"><span className="grow">{k}</span>{swatches(value[k], (c) => set(k, c))}{!disabled ? <button className="icon-btn" title="Remove" onClick={() => drop(k)}><Icon name="x" size={12} /></button> : null}</div>
+      ))}
+      {!disabled ? (
+        <div className="row gap">
+          <Input value={draft} placeholder="a value, e.g. in service" onValue={setDraft} />
+          {draft.trim() && keys.indexOf(draft.trim()) < 0 ? swatches('', (c) => { set(draft.trim(), c); setDraft(''); }) : <span className="dim small">type a value, then click its colour</span>}
+        </div>
+      ) : null}
     </div>
   );
 }

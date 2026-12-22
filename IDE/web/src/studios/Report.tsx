@@ -9,6 +9,8 @@ import { Btn, Field, Input, Select, Toggle, Panel, Empty, ErrorBox, fmtValue, us
 import { Icon } from '@shared/icons';
 import { DesignerProps } from './index';
 import { csvCell } from '../lib/text';
+import { TemplateBuilder } from '../lib/ExprBuilder';
+import { ExprField } from '../lib/expr-ast';
 
 import { PIVOT_FNS } from '@shared/pivot';
 import { RCol, Filter, Param, BandId, SIZES, PAGE_W, bandsOf, isSummary, paramValue, subst as substOf, reportQuery, availableFields, reportColumns, reportHtml } from '@shared/report';
@@ -100,6 +102,9 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
   ] }] }), [readOnly, band, JSON.stringify(bands), params.length, !!data, chart.type]);
 
   const colNames = cols.map((c) => c.name);
+  // Values a header / footer line or a filter can show, picked from "+ value" (stored as {{ name }}).
+  const paramFields: ExprField[] = params.filter((p0) => p0.name).map((p0) => ({ path: p0.name, label: 'parameter ' + (p0.label || p0.name) }));
+  const lineFields: ExprField[] = ([] as ExprField[]).concat([{ path: 'date', label: 'date printed' }, { path: 'time', label: 'time printed' }, { path: 'rows', label: 'number of rows' }, { path: 'title', label: 'report title' }], paramFields);
   const filters: Filter[] = src.filters || [];
   const ph = (f: string) => '(' + f + ')';
 
@@ -135,9 +140,9 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
 
   const lineEditor = (id: 'reportHeader' | 'reportFooter') => (
     <>
-      {bands[id].lines.map((l, i) => <div key={i} className="rel-add"><Input value={l} disabled={readOnly} onValue={(v) => setBandProps(id, { lines: bands[id].lines.map((x, j) => (j === i ? v : x)) })} /><button className="x" disabled={readOnly} onClick={() => setBandProps(id, { lines: bands[id].lines.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button></div>)}
+      {bands[id].lines.map((l, i) => <div key={i} className="rel-add"><TemplateBuilder value={l} fields={lineFields} disabled={readOnly} onValue={(v) => setBandProps(id, { lines: bands[id].lines.map((x, j) => (j === i ? v : x)) })} /><button className="x" disabled={readOnly} onClick={() => setBandProps(id, { lines: bands[id].lines.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button></div>)}
       <Btn small icon="plus" disabled={readOnly} onClick={() => setBandProps(id, { lines: bands[id].lines.concat(['Text']) })}>Add line</Btn>
-      <p className="dim small">Use {'{{date}}'}, {'{{time}}'}, {'{{rows}}'} or a parameter like {'{{' + (params[0] ? params[0].name : 'status') + '}}'}.</p>
+      <p className="dim small">+ value puts the date, the number of rows or a parameter into a line.</p>
     </>
   );
   const props = (
@@ -146,7 +151,7 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
       <PropSection title="Band">
         {band === 'pageHeader' || band === 'pageFooter' ? <>
           <PropRow label="Visible"><Toggle value={bands[band].visible} disabled={readOnly} onValue={(v) => setBandProps(band, { visible: v })} /></PropRow>
-          <Field label="Text" hint="Repeats on every PDF page"><Input value={bands[band].text} disabled={readOnly} onValue={(v) => setBandProps(band, { text: v })} /></Field>
+          <Field label="Text" hint="Repeats on every PDF page"><TemplateBuilder value={bands[band].text} fields={lineFields} disabled={readOnly} onValue={(v) => setBandProps(band, { text: v })} /></Field>
           {band === 'pageFooter' ? <PropRow label="Page numbers"><Toggle value={bands.pageFooter.pageNumbers} disabled={readOnly} onValue={(v) => setBandProps('pageFooter', { pageNumbers: v })} /></PropRow> : null}
         </> : null}
         {band === 'reportHeader' ? <>
@@ -200,11 +205,11 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
             </div>
             {!summary ? <Field label="Fields" hint="Empty = all columns"><div className="chips">{colNames.map((c) => <label key={c} className={'chip-check' + ((src.fields || []).indexOf(c) >= 0 ? ' on' : '')}><input type="checkbox" disabled={readOnly} checked={(src.fields || []).indexOf(c) >= 0} onChange={(e) => setSrc({ fields: e.target.checked ? (src.fields || []).concat([c]) : (src.fields || []).filter((x: string) => x !== c) })} />{c}</label>)}</div></Field> : (
               <>
-                <Field label="Group by (SQL)"><div className="chips">{colNames.map((c) => <label key={c} className={'chip-check' + ((src.groupBy || []).indexOf(c) >= 0 ? ' on' : '')}><input type="checkbox" disabled={readOnly} checked={(src.groupBy || []).indexOf(c) >= 0} onChange={(e) => setSrc({ groupBy: e.target.checked ? (src.groupBy || []).concat([c]) : (src.groupBy || []).filter((x: string) => x !== c) })} />{c}</label>)}</div></Field>
+                <Field label="Group by"><div className="chips">{colNames.map((c) => <label key={c} className={'chip-check' + ((src.groupBy || []).indexOf(c) >= 0 ? ' on' : '')}><input type="checkbox" disabled={readOnly} checked={(src.groupBy || []).indexOf(c) >= 0} onChange={(e) => setSrc({ groupBy: e.target.checked ? (src.groupBy || []).concat([c]) : (src.groupBy || []).filter((x: string) => x !== c) })} />{c}</label>)}</div></Field>
                 <h4>Aggregates</h4>
                 {(src.aggregates || []).map((a: any, i: number) => (
                   <div key={i} className="rel-add">
-                    <Select value={a.fn} disabled={readOnly} onValue={(v) => setSrc({ aggregates: src.aggregates.map((x: any, j: number) => (j === i ? Object.assign({}, x, { fn: v, column: v === 'count' ? x.column : x.column === '*' ? colNames[0] : x.column }) : x)) })} options={['count', 'sum', 'avg', 'min', 'max']} />
+                    <Select value={a.fn} disabled={readOnly} onValue={(v) => setSrc({ aggregates: src.aggregates.map((x: any, j: number) => (j === i ? Object.assign({}, x, { fn: v, column: v === 'count' ? x.column : x.column === '*' ? colNames[0] : x.column }) : x)) })} options={[{ value: 'count', label: 'count' }, { value: 'sum', label: 'sum' }, { value: 'avg', label: 'average' }, { value: 'min', label: 'minimum' }, { value: 'max', label: 'maximum' }]} />
                     <Select value={a.column} disabled={readOnly} onValue={(v) => setSrc({ aggregates: src.aggregates.map((x: any, j: number) => (j === i ? Object.assign({}, x, { column: v }) : x)) })} options={(a.fn === 'count' ? ['*'] : []).concat(colNames)} />
                     <Input value={a.as || ''} disabled={readOnly} placeholder="as" onValue={(v) => setSrc({ aggregates: src.aggregates.map((x: any, j: number) => (j === i ? Object.assign({}, x, { as: v.replace(/[^A-Za-z0-9_]/g, '') }) : x)) })} />
                     <button className="x" disabled={readOnly} onClick={() => setSrc({ aggregates: src.aggregates.filter((_: any, j: number) => j !== i) })}><Icon name="trash" size={12} /></button>
@@ -214,12 +219,12 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
               </>
             )}
             <h4>Filters</h4>
-            <p className="dim small">A value like {'{{status}}'} takes the report parameter of that name.</p>
+            <p className="dim small">+ value compares with a report parameter, asked when the report runs.</p>
             {filters.map((f, i) => (
               <div key={i} className="rel-add">
                 <Select value={f.column} disabled={readOnly} onValue={(v) => setSrc({ filters: filters.map((x, j) => (j === i ? Object.assign({}, x, { column: v }) : x)) })} options={colNames} />
                 <Select value={f.op} disabled={readOnly} onValue={(v) => setSrc({ filters: filters.map((x, j) => (j === i ? Object.assign({}, x, { op: v }) : x)) })} options={[{ value: 'eq', label: '=' }, { value: 'ne', label: '≠' }, { value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'lt', label: '<' }, { value: 'lte', label: '≤' }, { value: 'like', label: 'contains' }, { value: 'in', label: 'in list' }, { value: 'null', label: 'empty' }, { value: 'notnull', label: 'not empty' }]} />
-                <Input value={f.value} disabled={readOnly} onValue={(v) => setSrc({ filters: filters.map((x, j) => (j === i ? Object.assign({}, x, { value: v }) : x)) })} />
+                {f.op === 'null' || f.op === 'notnull' ? <span /> : <TemplateBuilder value={f.value} fields={paramFields} disabled={readOnly} placeholder={f.op === 'in' ? 'values, separated by commas' : 'value'} onValue={(v) => setSrc({ filters: filters.map((x, j) => (j === i ? Object.assign({}, x, { value: v }) : x)) })} />}
                 <button className="x" disabled={readOnly} onClick={() => setSrc({ filters: filters.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button>
               </div>
             ))}
@@ -231,7 +236,7 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
       {tab === 'params' ? (
         <div className="pad scroll"><div className="narrow">
           <Panel title="Report parameters" icon="sliders" actions={<Btn small icon="plus" disabled={readOnly} onClick={() => set({ params: params.concat([{ name: 'param' + (params.length + 1), label: 'Parameter ' + (params.length + 1), type: 'text', default: '' }]) })}>Add</Btn>}>
-            <p className="dim small">Parameters are asked in Preview and used in filters and header lines as {'{{name}}'}.</p>
+            <p className="dim small">Parameters are asked in Preview and when the report runs. Use them in filters and header lines with + value.</p>
             <table className="grid-table edit"><thead><tr><th>Name</th><th>Label</th><th>Type</th><th>Default</th><th /></tr></thead>
               <tbody>{params.map((p0, i) => <tr key={i}>
                 <td><input value={p0.name} disabled={readOnly} onChange={(e) => set({ params: params.map((x, j) => (j === i ? Object.assign({}, x, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') }) : x)) })} /></td>
@@ -287,7 +292,7 @@ export default function ReportDesigner({ res, content, setContent, readOnly, reg
               <Field label="Rows"><Select value={pivot.rows || ''} disabled={readOnly} placeholder="(no pivot)" onValue={(v) => setPivot({ rows: v })} options={available} /></Field>
               <Field label="Columns"><Select value={pivot.cols || ''} disabled={readOnly || !pivot.rows} placeholder="(one column)" onValue={(v) => setPivot({ cols: v })} options={available.filter((f) => f !== pivot.rows)} /></Field>
               <Field label="Value"><Select value={pivot.value || ''} disabled={readOnly || !pivot.rows} placeholder="(count rows)" onValue={(v) => setPivot({ value: v, fn: v ? pivot.fn || 'sum' : 'count' })} options={available} /></Field>
-              <Field label="Function"><Select value={pivot.value ? pivot.fn || 'sum' : 'count'} disabled={readOnly || !pivot.rows || !pivot.value} onValue={(v) => setPivot({ fn: v })} options={PIVOT_FNS} /></Field>
+              <Field label="Function"><Select value={pivot.value ? pivot.fn || 'sum' : 'count'} disabled={readOnly || !pivot.rows || !pivot.value} onValue={(v) => setPivot({ fn: v })} options={PIVOT_FNS.map((f) => ({ value: f, label: ({ avg: 'average', min: 'minimum', max: 'maximum' } as Record<string, string>)[f] || f }))} /></Field>
               <Field label="Totals"><Toggle value={pivot.totals !== false} disabled={readOnly || !pivot.rows} onValue={(v) => setPivot({ totals: v })} /></Field>
               <Field label="Pivot only" hint="Print the pivot instead of the detail table"><Toggle value={!!pivot.only} disabled={readOnly || !pivot.rows} onValue={(v) => setPivot({ only: v })} /></Field>
             </div>

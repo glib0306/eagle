@@ -9,6 +9,7 @@ import { DesignerProps } from './index';
 import { computeAll, colName, refName, parseRef, display, isError, shiftFormula, FUNCTIONS } from '../lib/formula';
 import { BarChart } from '../lib/charts';
 import { csvCell } from '../lib/text';
+import { FormulaWizard } from '../lib/FormulaWizard';
 
 export default function SpreadsheetEditor({ res, content, setContent, readOnly, active, register }: DesignerProps) {
   const ws = useWs();
@@ -21,6 +22,7 @@ export default function SpreadsheetEditor({ res, content, setContent, readOnly, 
   const [clip, setClip] = useState<{ c: number; r: number; data: string[][] } | null>(null);
   const [importing, setImporting] = useState(false);
   const [chart, setChart] = useState<string | null>(null);
+  const [wizard, setWizard] = useState<string | null>(null); // the cell the function goes into
   const values = useMemo(() => computeAll(cells), [cells]);
   const grid = useRef<HTMLDivElement>(null);
   const selRef = refName(sel.c, sel.r);
@@ -103,6 +105,7 @@ export default function SpreadsheetEditor({ res, content, setContent, readOnly, 
         <input className="formula-bar mono" value={editing !== null ? editing : raw} disabled={readOnly} onFocus={() => { if (editing === null) setEditing(raw); }} onChange={(e) => setEditing(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { commit(editing || ''); move(0, 1); grid.current && grid.current.focus(); } if (e.key === 'Escape') { setEditing(null); grid.current && grid.current.focus(); } }} list="sheet-fns" />
         <datalist id="sheet-fns">{FUNCTIONS.map((f) => <option key={f} value={'=' + f + '('} />)}</datalist>
+        <Btn small icon="sigma" disabled={readOnly} onClick={() => setWizard(selRef)} title="Choose a function and its cells instead of typing a formula">Function</Btn>
         <Btn small icon="sigma" disabled={readOnly} onClick={autoSum} title="AutoSum the numbers above">Sum</Btn>
         <Btn small icon="chart" onClick={() => setChart(rangeName)} title="Chart the selected range (label column + value column)">Chart</Btn>
         <Btn small icon="db" disabled={readOnly} onClick={() => setImporting(true)}>Import data</Btn>
@@ -110,6 +113,7 @@ export default function SpreadsheetEditor({ res, content, setContent, readOnly, 
         <Btn small icon="plus" disabled={readOnly} onClick={() => setContent(Object.assign({}, content, { rows: rows + 20 }))}>Rows</Btn>
         <Btn small icon="plus" disabled={readOnly} onClick={() => setContent(Object.assign({}, content, { cols: cols + 4 }))}>Columns</Btn>
       </div>
+      <div className="sheet-body">
       <div className="sheet-scroll">
         <table className="sheet">
           <thead><tr><th className="corner" />{Array.from({ length: cols }, (_, c) => (
@@ -140,6 +144,9 @@ export default function SpreadsheetEditor({ res, content, setContent, readOnly, 
             </tr>
           ))}</tbody>
         </table>
+      </div>
+      {wizard && !readOnly ? <div className="fw-wrap" onKeyDown={(e) => e.stopPropagation()}><FormulaWizard selection={rangeName} target={wizard} cells={cells} onClose={() => setWizard(null)}
+        onInsert={(f) => { setCells({ [wizard]: f }); ws.log('success', res.code, wizard + ' = ' + f); setWizard(null); }} /></div> : null}
       </div>
       {importing ? <ImportDialog onClose={() => setImporting(false)} onRows={(head, data) => {
         const p: Record<string, string> = {};

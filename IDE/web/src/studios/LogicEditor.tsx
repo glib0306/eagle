@@ -3,12 +3,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { get } from '../api';
 import { useLoad } from '../store';
+import { loadChoices } from '../lib/choices';
 import { Icon } from '@shared/icons';
 import {
   Logic, Step, StepType, Expr, Field, Filter, STEP_TYPES, check, stepInfo, newStep, cloneStep, childLists, walk, OPS, FNS, FILTER_OPS, USER_FIELDS, exprText, txt
 } from '../lib/logic';
 
-export interface LogicLists { tables: string[]; activities: { code: string; name: string }[]; events: string[] }
+export interface LogicLists { tables: string[]; activities: { code: string; name: string }[]; events: string[]; transitions?: Record<string, string[]> }
 interface Ctx {
   readOnly: boolean; expert: boolean; problems: Record<string, string>; current: string | null; selected: string | null;
   lists: LogicLists; names: string[]; columns(table: string): string[];
@@ -52,6 +53,7 @@ export default function LogicEditor({ logic, onChange, readOnly, expert, current
   const tables = useLoad(() => get<{ items: { name: string }[] }>('/data/tables').then((r) => r.items.map((t) => t.name)).catch(() => [] as string[]), []);
   const acts = useLoad(() => get<{ items: { code: string; name: string }[] }>('/activities').then((r) => r.items.map((a) => ({ code: a.code, name: a.name }))).catch(() => []), []);
   const events = useLoad(() => get<{ items: { code: string }[] }>('/events').then((r) => r.items.map((e) => e.code)).catch(() => [] as string[]), []);
+  const transitions = useLoad(() => loadChoices().then((c) => c.transitions), []);
   const [cols, setCols] = useState<Record<string, string[]>>({});
   const asked = useRef<Record<string, boolean>>({});
   const columns = (t: string) => {
@@ -72,7 +74,7 @@ export default function LogicEditor({ logic, onChange, readOnly, expert, current
   useEffect(() => { if (current) { const el = document.querySelector('.logic-block[data-step="' + current + '"]'); if (el) el.scrollIntoView({ block: 'nearest' }); } }, [current]);
   const set = (steps: Step[]) => onChange(Object.assign({}, logic, { steps }));
   const ctx: Ctx = {
-    readOnly, expert, problems, current, selected, lists: { tables: tables.data || [], activities: acts.data || [], events: events.data || [] }, names, columns,
+    readOnly, expert, problems, current, selected, lists: { tables: tables.data || [], activities: acts.data || [], events: events.data || [], transitions: transitions.data || {} }, names, columns,
     select: setSelected,
     update: (id, patch) => set(mapSteps(logic.steps, (s) => (s.id === id ? Object.assign({}, s, patch) : s))),
     remove: (id) => { set(mapSteps(logic.steps, (s) => (s.id === id ? null : s))); if (selected === id) setSelected(null); },
@@ -267,6 +269,14 @@ function TablePick({ value, onValue }: { value: string; onValue(v: string): void
   return <Pick value={value} onValue={onValue} placeholder="choose a table" options={c.lists.tables.map((t) => ({ value: t, label: t }))} />;
 }
 
+// The transitions the table's States declare; a table without states (or not in a data model) keeps a typed name.
+function TransitionPick({ table, value, onValue }: { table: string; value: string; onValue(v: string): void }) {
+  const c = useCtx();
+  const list = (c.lists.transitions || {})[table] || [];
+  if (!list.length) return <TextIn value={value} onValue={onValue} placeholder="transition (approve, ship…)" />;
+  return <Pick value={value} onValue={onValue} placeholder="choose a transition" options={list.map((t) => ({ value: t, label: t }))} />;
+}
+
 function StepBody({ step: s, u }: { step: Step; u(p: any): void }) {
   const c = useCtx();
   switch (s.t) {
@@ -314,7 +324,7 @@ function StepBody({ step: s, u }: { step: Step; u(p: any): void }) {
     case 'insert': return <><div className="logic-line"><W>Add a row to</W><TablePick value={s.table} onValue={(table) => u({ table })} /><W>and keep the answer as</W><NameIn value={s.name} onValue={(name) => u({ name })} placeholder="(optional)" /></div><FieldsIn fields={s.values} cols={c.columns(s.table)} onValue={(values) => u({ values })} label="with" /></>;
     case 'update': return <><div className="logic-line"><W>Change the row of</W><TablePick value={s.table} onValue={(table) => u({ table })} /><W>with key</W><ExprIn value={s.key} onValue={(key) => u({ key })} /></div><FieldsIn fields={s.values} cols={c.columns(s.table)} onValue={(values) => u({ values })} label="set" /></>;
     case 'delete': return <div className="logic-line"><W>Delete the row of</W><TablePick value={s.table} onValue={(table) => u({ table })} /><W>with key</W><ExprIn value={s.key} onValue={(key) => u({ key })} /></div>;
-    case 'transition': return <div className="logic-line"><W>Move the row of</W><TablePick value={s.table} onValue={(table) => u({ table })} /><W>with key</W><ExprIn value={s.key} onValue={(key) => u({ key })} /><W>through</W><TextIn value={s.transition} onValue={(transition) => u({ transition })} placeholder="transition (approve, ship…)" /><W>note</W><ExprIn value={s.note} onValue={(note) => u({ note })} /></div>;
+    case 'transition': return <div className="logic-line"><W>Move the row of</W><TablePick value={s.table} onValue={(table) => u({ table })} /><W>with key</W><ExprIn value={s.key} onValue={(key) => u({ key })} /><W>through</W><TransitionPick table={s.table} value={s.transition} onValue={(transition) => u({ transition })} /><W>note</W><ExprIn value={s.note} onValue={(note) => u({ note })} /></div>;
     case 'sequence': return <div className="logic-line"><W>Take the next number of sequence</W><TextIn value={s.sequence} onValue={(sequence) => u({ sequence })} placeholder="e.g. sales_order" /><W>as</W><NameIn value={s.name} onValue={(name) => u({ name })} /></div>;
     case 'call': return <><div className="logic-line"><W>Run activity</W><TextIn value={s.activity} onValue={(activity) => u({ activity })} list="logic-activities" placeholder="activity code" /><W>and keep its result as</W><NameIn value={s.name} onValue={(name) => u({ name })} placeholder="(optional)" /></div><FieldsIn fields={s.args} onValue={(args) => u({ args })} label="with input" /></>;
     case 'publish': return <><div className="logic-line"><W>Publish event</W><TextIn value={s.event} onValue={(event) => u({ event })} list="logic-events" placeholder="e.g. order.created" /></div><FieldsIn fields={s.payload} onValue={(payload) => u({ payload })} label="with data" /></>;

@@ -379,6 +379,8 @@ async function modbusProbe() {
 }
 
 // ---------------------------------------------------------------- isolated Eagle Engine
+// Test MySQL port: 3317, or EAGLE_TEST_DB_PORT when another program already uses 3317.
+const TEST_DB_PORT = Number(process.env.EAGLE_TEST_DB_PORT) || 3317;
 let server = null; let startedMysql = false; let serverConfig = null; let mysqlInstance = null;
 async function startEngine() {
   process.env.EAGLE_CONFIG = TEST_CONFIG;
@@ -387,7 +389,7 @@ async function startEngine() {
   const c = config.merge(config.DEFAULTS, {
     general: { serverName: 'Eagle Engine IDE Test', serverId: 'ES-IDETEST', consolePort: CONSOLE, apiPort: API, wsPort: WSP, logLevel: 'info' },
     paths: { projects: 'data/ide-test/projects', packages: 'data/ide-test/packages', data: 'data', logs: 'logs/ide-test', backups: 'data/ide-test/backups' },
-    database: { database: 'bizdb_ide', port: 3317 },
+    database: { database: 'bizdb_ide', port: TEST_DB_PORT },
     integration: { pollIntervalMs: 300, reconnectMs: 1000, commandTimeoutMs: 3000, measurementLogIntervalMs: 500 },
     backup: { enabled: false, schedule: '0 2 * * *', keep: 3 }
   });
@@ -412,7 +414,8 @@ async function startEngine() {
   const logFile = fs.openSync(path.join(SERVER_ROOT, 'logs', 'ide-test-server.log'), 'w');
   await new Promise((resolve, reject) => {
     server = fork(path.join(SERVER_ROOT, 'src', 'main.js'), [], { cwd: SERVER_ROOT, env: Object.assign({}, process.env, { EAGLE_CONFIG: TEST_CONFIG }), stdio: ['ignore', logFile, logFile, 'ipc'] });
-    const t = setTimeout(() => reject(new Error('Test Eagle Engine did not start in 60 s')), 60000);
+    const startMs = Number(process.env.IDE_TEST_ENGINE_START) || 60000; // longer on a busy computer
+    const t = setTimeout(() => reject(new Error('Test Eagle Engine did not start in ' + startMs / 1000 + ' s')), startMs);
     server.on('message', (m) => { if (m && m.type === 'ready') { clearTimeout(t); resolve(); } });
     server.on('exit', (code) => { clearTimeout(t); reject(new Error('Test Eagle Engine exited with ' + code + ' (see IDE/server/logs/ide-test-server.log)')); });
   });
@@ -812,7 +815,14 @@ async function endToEnd(u) {
       const outFile = path.join(os.tmpdir(), 'ide-walk-' + process.pid + '.json');
       const cmd = exe || require('electron');
       const env = Object.assign({}, process.env, { IDE_SMOKE_SERVER: '127.0.0.1:' + API, IDE_SMOKE_USER: ADMIN.username, IDE_SMOKE_PASS: ADMIN.password });
-      if (withScenarios) env.IDE_SMOKE_SCRIPT = path.join(__dirname, withScenarios === true ? 'ui-scenarios.js' : withScenarios);
+      if (withScenarios) {
+        env.IDE_SMOKE_SCRIPT = path.join(__dirname, withScenarios === true ? 'ui-scenarios.js' : withScenarios);
+        if (TEST_DB_PORT !== 3317) { // the scenarios connect to the test MySQL as an external database
+          const copy = path.join(os.tmpdir(), 'ide-scenarios-' + process.pid + '.js');
+          fs.writeFileSync(copy, fs.readFileSync(env.IDE_SMOKE_SCRIPT, 'utf8').replace(/3317/g, String(TEST_DB_PORT)));
+          env.IDE_SMOKE_SCRIPT = copy;
+        }
+      }
       delete env.ELECTRON_RUN_AS_NODE; delete env.IDE_SMOKE_LOOKS;
       Object.assign(env, extraEnv || {});
       await new Promise((resolve) => { const c = spawn(cmd, (exe ? [] : [ROOT]).concat(['--smoke-test=' + outFile]), { cwd: ROOT, env, stdio: 'ignore', windowsHide: true }); c.on('exit', resolve); });

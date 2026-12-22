@@ -653,7 +653,7 @@ function TableProps({ t, model, readOnly, upd, setModel, onDelete }: { t: Tbl; m
               <td><input type="checkbox" checked={!!c.nullable} disabled={readOnly || !!c.primary} onChange={(e) => setCol(i, { nullable: e.target.checked })} /></td>
               <td><input type="checkbox" checked={!!c.unique} disabled={readOnly || !!c.encrypted} onChange={(e) => setCol(i, { unique: e.target.checked })} /></td>
               <td className="col-enc"><input type="checkbox" checked={!!c.encrypted} disabled={readOnly || ['varchar', 'text', 'longtext'].indexOf(c.type) < 0 || !!c.primary || !!c.unique} title="Stored encrypted (AES-256-GCM, keys in Administer › Sessions & Security)" onChange={(e) => setCol(i, { encrypted: e.target.checked || undefined, default: e.target.checked ? undefined : c.default })} /></td>
-              <td><Input value={c.default === undefined || c.default === null ? '' : String(c.default)} disabled={readOnly} onValue={(v) => setCol(i, { default: v === '' ? undefined : v })} /></td>
+              <td><DefaultCell type={c.type} value={c.default} disabled={readOnly} onValue={(v) => setCol(i, { default: v })} /></td>
               <td className="nowrap">{!readOnly ? <><button className="x" onClick={() => moveCol(i, -1)}>↑</button><button className="x" onClick={() => moveCol(i, 1)}>↓</button><button className="x" onClick={() => upd({ columns: t.columns.filter((_, j) => j !== i) })}><Icon name="trash" size={12} /></button></> : null}</td>
             </tr>
           ))}
@@ -945,6 +945,10 @@ function FetchBuilder({ value, model, disabled, fields, onValue }: { value?: Rec
   </span>;
 }
 
+// The print layout keeps {column} in its texts; the builder shows them as value blocks ({{ column }} in its own text).
+const toTpl = (t: string) => t.replace(/\{([a-z][a-z0-9_]*)\}/g, '{{ $1 }}');
+const fromTpl = (t: string) => t.replace(/\{\{\s*([a-z][a-z0-9_]*)\s*\}\}/g, '{$1}');
+
 // ---------------------------------------------------------------- print layout of a document (ERPNext print format)
 // Which fields head the page, which columns of each lines table are printed, the totals, a title and a note; the
 // preview uses sample values. Without a layout a document prints with one made from its columns.
@@ -962,13 +966,14 @@ function PrintPanel({ model, t, ro, upd, drop }: { model: Model; t: Tbl; ro: boo
     lines: children.map((x) => ({ table: x.name, column: x.childOf!.column, label: x.childOf!.label, columns: x.columns.map(asPrint), rows: [sampleRow(x.columns, 0), sampleRow(x.columns, 1)] })),
     state: t.states ? { label: (t.states.states.find((s) => s.name === t.states!.initial) || { label: t.states.initial }).label || t.states.initial } : null, brand: 'Company', printedBy: 'user' };
   const eff = effectiveLayout(input);
+  const docFields: ExprField[] = t.columns.map((c) => ({ path: c.name, label: c.label || c.name, type: 'any' } as ExprField));
   const updP = (p: Partial<PrintLayout>) => { const n: any = Object.assign({}, P || {}, p); Object.keys(n).forEach((k) => { if (n[k] === undefined || n[k] === '') delete n[k]; }); upd({ print: n }); };
   const [show, setShow] = useState(false);
   if (!children.length && !P) return <Panel title="Print layout" icon="report" actions={<Toggle value={false} disabled={ro} onValue={() => upd({ print: { title: eff.title } })} />}><div className="dim">Documents with lines print with a layout made from their columns. Turn on to design how rows of this table print.</div></Panel>;
   return <Panel title="Print layout" icon="report" actions={<><Btn small icon="eye" onClick={() => setShow(!show)}>{show ? 'Hide preview' : 'Preview'}</Btn><Toggle value={!!P} disabled={ro} onValue={(v) => { if (!v) drop('print'); else upd({ print: { title: eff.title } }); }} /></>}>
     {!P ? <p className="dim small">Printed with a layout made from the columns: every field on top, the lines with their columns, the totals kept from the lines. Turn on to choose.</p> : <>
       <div className="form-grid">
-        <Field label="Title" hint="{column} prints the document's value"><Input value={P.title || ''} disabled={ro} placeholder={eff.title} onValue={(v) => updP({ title: v })} /></Field>
+        <Field label="Title" hint="+ value prints the document's value"><TemplateBuilder value={toTpl(P.title || '')} fields={docFields} disabled={ro} placeholder={eff.title} onValue={(v) => updP({ title: fromTpl(v) })} /></Field>
         <Field label="Page size"><Select value={P.size || 'A4'} disabled={ro} onValue={(v) => updP({ size: v === 'A4' ? undefined : v })} options={PRINT_SIZES} /></Field>
       </div>
       <h4>Fields at the top</h4>
@@ -978,7 +983,7 @@ function PrintPanel({ model, t, ro, upd, drop }: { model: Model; t: Tbl; ro: boo
           onValue={(v) => updP({ columns: Object.assign({}, P.columns || {}, { [x.name]: v }) })} /></React.Fragment>)}
       <h4>Totals</h4>
       <Chips all={t.columns.filter((c) => NUMERIC.indexOf(c.type) >= 0 && !c.primary).map((c) => c.name)} value={P.totals || eff.totals} disabled={ro} onValue={(v) => updP({ totals: v })} />
-      <Field label="Note at the bottom" hint="{column} prints the document's value"><textarea className="input" rows={2} value={P.note || ''} disabled={ro} onChange={(e) => updP({ note: e.target.value })} /></Field>
+      <Field label="Note at the bottom" hint="+ value prints the document's value"><TemplateBuilder value={toTpl(P.note || '')} fields={docFields} disabled={ro} onValue={(v) => updP({ note: fromTpl(v) })} /></Field>
     </>}
     {show ? <iframe className="print-preview" title="Print preview" srcDoc={documentHtml(input)} /> : null}
   </Panel>;
@@ -1105,4 +1110,20 @@ function RowEditor({ desc, row, onClose, onSaved }: { desc: Described; row: any 
   );
 }
 
-
+// A column's default: a value, or for dates and times "when the row is created" (CURRENT_TIMESTAMP).
+function DefaultCell({ type, value, onValue, disabled }: { type: string; value: any; onValue(v: any): void; disabled?: boolean }) {
+  const v = value === undefined || value === null ? '' : String(value);
+  const timed = ['datetime', 'timestamp', 'date'].indexOf(type) >= 0;
+  const now = /^CURRENT_TIMESTAMP(\(\))?$/i.test(v);
+  const [fixed, setFixed] = useState(!!v && !now);
+  if (!timed) return <Input value={v} disabled={disabled} onValue={(x) => onValue(x === '' ? undefined : x)} />;
+  const mode = now ? 'now' : fixed || v ? 'value' : '';
+  return (
+    <span className="row gap">
+      <select value={mode} disabled={disabled} onChange={(e) => { const m = e.target.value; setFixed(m === 'value'); onValue(m === 'now' ? 'CURRENT_TIMESTAMP' : undefined); }}>
+        <option value="">(none)</option><option value="now">when the row is created</option><option value="value">{type === 'date' ? 'a fixed date' : 'a fixed time'}</option>
+      </select>
+      {mode === 'value' ? <input type={type === 'date' ? 'date' : 'datetime-local'} disabled={disabled} value={v.replace(' ', 'T').slice(0, type === 'date' ? 10 : 16)} onChange={(e) => onValue(e.target.value ? (type === 'date' ? e.target.value : e.target.value.replace('T', ' ') + ':00') : undefined)} /> : null}
+    </span>
+  );
+}

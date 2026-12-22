@@ -7,6 +7,9 @@ import { useWs } from '../store';
 import { Btn, Select, ErrorBox, JsonBox, PropSection, PropRow, download, useToolbox } from '../ui';
 import { Icon } from '@shared/icons';
 import { DesignerProps } from './index';
+import { TestCell, ResultCell, DmnType } from '../lib/DmnCell';
+import { useExpert } from '../lib/expert';
+import { ExprField } from '../lib/ExprBuilder';
 
 interface DIn { id?: string; label?: string; expression: string; type?: string }
 interface DOut { id?: string; label?: string; name: string; type?: string }
@@ -54,6 +57,7 @@ export function checkTable(t: DecisionTable): string[] {
 
 export default function DecisionDesigner({ res, content, setContent, readOnly, register, active }: DesignerProps) {
   const ws = useWs();
+  const expert = useExpert();
   const t: DecisionTable = { hitPolicy: content.hitPolicy || 'UNIQUE', aggregation: content.aggregation || undefined, inputs: content.inputs || [], outputs: content.outputs || [], rules: content.rules || [] };
   const [sel, setSel] = useState(0);
   const [ctx, setCtx] = useState<any>(null);
@@ -110,6 +114,7 @@ export default function DecisionDesigner({ res, content, setContent, readOnly, r
   ] }] }), [readOnly, JSON.stringify(t)]); // eslint-disable-line react-hooks/exhaustive-deps
   void active;
 
+  const inFields = t.inputs.filter((x) => /^[A-Za-z_][\w.]*$/.test(String(x.expression || '').trim())).map((x) => ({ path: String(x.expression).trim(), label: x.label || String(x.expression).trim(), type: x.type === 'number' ? 'number' : x.type === 'boolean' ? 'bool' : x.type === 'date' ? 'date' : 'text' } as ExprField));
   const cell = (v: string, on: (s: string) => void, ph?: string) => <input className="dt-cell mono" value={v} disabled={readOnly} placeholder={ph} onChange={(e) => on(e.target.value)} />;
   return (
     <div className="dt-designer">
@@ -135,7 +140,7 @@ export default function DecisionDesigner({ res, content, setContent, readOnly, r
                 {t.inputs.map((x, i) => (
                   <th key={'i' + i} className="dt-in">
                     <div className="dt-col"><input className="dt-label" value={x.label || ''} disabled={readOnly} placeholder={'Input ' + (i + 1)} onChange={(e) => set({ inputs: t.inputs.map((y, j) => (j === i ? Object.assign({}, y, { label: e.target.value }) : y)) })} />{!readOnly ? <button className="x" title="Remove this input" onClick={() => dropInput(i)}><Icon name="x" size={12} /></button> : null}</div>
-                    {cell(x.expression, (s) => set({ inputs: t.inputs.map((y, j) => (j === i ? Object.assign({}, y, { expression: s }) : y)) }), 'expression, e.g. amount')}
+                    <input className="dt-cell" value={x.expression} disabled={readOnly} placeholder="name of the value, e.g. amount" title="The name of the value this column tests, as the workflow or activity passes it" onChange={(e) => set({ inputs: t.inputs.map((y, j) => (j === i ? Object.assign({}, y, { expression: e.target.value }) : y)) })} />
                     <Select value={x.type || ''} disabled={readOnly} onValue={(v) => set({ inputs: t.inputs.map((y, j) => (j === i ? Object.assign({}, y, { type: v || undefined }) : y)) })} options={TYPES} />
                   </th>
                 ))}
@@ -152,8 +157,8 @@ export default function DecisionDesigner({ res, content, setContent, readOnly, r
               {t.rules.map((r, i) => (
                 <tr key={i} className={(sel === i ? 'on ' : '') + (matched.has(i + 1) ? 'dt-hit' : '')} onClick={() => setSel(i)}>
                   <td className="dt-no">{matched.has(i + 1) ? <Icon name="checkCircle" size={13} className="c-green" /> : null}{i + 1}</td>
-                  {t.inputs.map((_, j) => <td key={'i' + j} className="dt-in">{cell(r.inputEntries[j] === undefined ? '-' : r.inputEntries[j], (s) => setRule(i, Object.assign({}, r, { inputEntries: t.inputs.map((__, k) => (k === j ? s : r.inputEntries[k] === undefined ? '-' : r.inputEntries[k])) })), '-')}</td>)}
-                  {t.outputs.map((_, j) => <td key={'o' + j} className="dt-out">{cell(r.outputEntries[j] || '', (s) => setRule(i, Object.assign({}, r, { outputEntries: t.outputs.map((__, k) => (k === j ? s : r.outputEntries[k] || '')) })))}</td>)}
+                  {t.inputs.map((x, j) => <td key={'i' + j} className="dt-in">{<TestCell value={r.inputEntries[j] === undefined ? '-' : r.inputEntries[j]} type={x.type as DmnType} disabled={readOnly} onValue={(s) => setRule(i, Object.assign({}, r, { inputEntries: t.inputs.map((__, k) => (k === j ? s : r.inputEntries[k] === undefined ? '-' : r.inputEntries[k])) }))} />}</td>)}
+                  {t.outputs.map((x, j) => <td key={'o' + j} className="dt-out"><ResultCell value={r.outputEntries[j] || ''} type={x.type as DmnType} fields={inFields} disabled={readOnly} onValue={(s) => setRule(i, Object.assign({}, r, { outputEntries: t.outputs.map((__, k) => (k === j ? s : r.outputEntries[k] || '')) }))} /></td>)}
                   {!t.outputs.length ? <td /> : null}
                   <td><input className="dt-cell" value={r.description || ''} disabled={readOnly} onChange={(e) => setRule(i, Object.assign({}, r, { description: e.target.value || undefined }))} /></td>
                   <td className="dt-tools">{!readOnly ? <><button className="x" title="Move up" onClick={() => moveRule(i, -1)}><Icon name="chevronDown" size={12} className="dt-up" /></button><button className="x" title="Move down" onClick={() => moveRule(i, 1)}><Icon name="chevronDown" size={12} /></button><button className="x" title="Remove this rule" onClick={() => dropRule(i)}><Icon name="trash" size={12} /></button></> : null}</td>
@@ -168,10 +173,13 @@ export default function DecisionDesigner({ res, content, setContent, readOnly, r
       <aside className="dt-side">
         <PropSection title="How rules are written">
           <div className="small dim dt-help">
-            <p>Inputs (When) are tested with:</p>
-            <table className="dt-examples"><tbody>{TESTS.map((x) => <tr key={x.ex}><td><code>{x.ex}</code></td><td>{x.text}</td></tr>)}</tbody></table>
-            <p>Outputs (Then) are expressions:</p>
-            <table className="dt-examples"><tbody>{RESULTS.map((x) => <tr key={x.ex}><td><code>{x.ex}</code></td><td>{x.text}</td></tr>)}</tbody></table>
+            <p>Each row is a rule. In a When cell, choose how the value is tested (any value, =, ≠, &lt;, ≤, &gt;, ≥, between, one of, not one of, empty) and fill in the values. In a Then cell, choose a value, a calculation from the inputs (built with blocks) or nothing.</p>
+            {expert ? <>
+              <p>As text (expert), inputs are tested with:</p>
+              <table className="dt-examples"><tbody>{TESTS.map((x) => <tr key={x.ex}><td><code>{x.ex}</code></td><td>{x.text}</td></tr>)}</tbody></table>
+              <p>Outputs are expressions:</p>
+              <table className="dt-examples"><tbody>{RESULTS.map((x) => <tr key={x.ex}><td><code>{x.ex}</code></td><td>{x.text}</td></tr>)}</tbody></table>
+            </> : null}
           </div>
         </PropSection>
         <PropSection title="Test">

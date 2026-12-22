@@ -12,7 +12,8 @@ interface Result { id: string; label: string; target: number; ok: boolean | null
 interface Run { id: number; at: string; username: string | null; ok: boolean; hardware: Record<string, any>; workload: Record<string, any>; results: Result[] }
 
 interface LoadLevel { id: string; label: string; users: number; dbWorkers: number; seconds: number; requests: number; errors: number; limited: number; requestsPerSecond: number; p50: number | null; p95: number | null; max: number | null;
-  transactions: number; transactionErrors: number; transactionsPerSecond: number; transactionP95: number | null; cpuEngine: number; cpuComputer: number; memoryPeakMb: number; heapPeakMb: number; databaseMb: number; databaseGrowthKb: number; baselineMs: number | null; recoveryMs: number | null }
+  transactions: number; transactionErrors: number; transactionsPerSecond: number; transactionP95: number | null; cpuEngine: number; cpuClients?: number; cpuComputer: number;
+  workflowWorkers?: number; workflows?: number; workflowErrors?: number; workflowsPerMinute?: number | null; workflowP50?: number | null; workflowP95?: number | null; memoryPeakMb: number; heapPeakMb: number; databaseMb: number; databaseGrowthKb: number; baselineMs: number | null; recoveryMs: number | null }
 interface LoadRun { id: number; at: string; username: string | null; seconds: number; hardware: Record<string, any>; levels: LoadLevel[]; extra: Record<string, any> }
 interface LoadInfo { levels: { id: string; label: string; users: number }[]; status: { running: boolean; level: string | null; progress: number; error: string | null; lastId: number | null }; runs: LoadRun[] }
 
@@ -22,31 +23,38 @@ function LoadTest() {
   const { run, busy } = useAction();
   const info = useLoad(() => get<LoadInfo>('/performance/load'), []);
   const [seconds, setSeconds] = useState(10);
+  const [workflow, setWorkflow] = useState('');
+  const wfs = useLoad(() => (s.can('workflows.view') ? get<{ items: { code: string; name: string }[] }>('/workflows') : Promise.resolve({ items: [] })), []);
   const running = !!(info.data && info.data.status.running);
   useEffect(() => { if (!running) return; const t = setInterval(() => info.reload(), 1500); return () => clearInterval(t); }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
-  const start = () => run('Load test', () => post('/performance/load', { seconds })).then(() => info.reload());
+  const start = () => run('Load test', () => post('/performance/load', workflow.trim() ? { seconds, workflow: workflow.trim() } : { seconds })).then(() => info.reload());
   const last = info.data && info.data.runs.length ? info.data.runs[0] : null;
   const num = (v: number | null | undefined, unit?: string) => (v === null || v === undefined ? '–' : v + (unit || ''));
   return (
     <Panel title="Load test" icon="users" className="load-test" actions={s.can('server.control') ? <>
+      <span className="dim small">Workflow under load</span>
+      <input className="load-workflow" list="load-workflows" placeholder="none" value={workflow} onChange={(e) => setWorkflow(e.target.value)} style={{ width: 140 }} disabled={running} title="The code of a workflow that runs by itself; it is run again and again during the load" />
+      <datalist id="load-workflows">{(wfs.data ? wfs.data.items : []).map((w) => <option key={w.code} value={w.code}>{w.name}</option>)}</datalist>
       <span className="dim small">Seconds per level</span>
       <input type="number" min={2} max={120} value={seconds} onChange={(e) => setSeconds(Number(e.target.value) || 10)} style={{ width: 64 }} disabled={running} />
       <Btn kind="primary" icon="play" busy={busy === 'Load test' || running} onClick={start}>{running ? 'Running…' : 'Run load test'}</Btn>
     </> : null}>
-      <p className="dim small">Concurrent users send signed-in API requests without pause while database workers run write transactions, at three levels: {info.data ? info.data.levels.map((l) => l.label + ' (' + l.users + ' users)').join(', ') : ''}. It loads this Eagle Engine: run it when nobody works on it.</p>
+      <p className="dim small">Concurrent users send signed-in API requests without pause, from a process of their own so their work is not counted as Eagle Engine's, while database workers run write transactions and, when you choose one, workflow workers run a workflow again and again, at three levels: {info.data ? info.data.levels.map((l) => l.label + ' (' + l.users + ' users)').join(', ') : ''}. It loads this Eagle Engine: run it when nobody works on it.</p>
       {info.error ? <ErrorBox error={info.error} /> : null}
       {info.data && info.data.status.running ? <div className="load-running"><span className="spin" /> Level {info.data.status.level} ({Math.round(info.data.status.progress * 100)} %)</div> : null}
       {info.data && info.data.status.error ? <ErrorBox error={'The last load test stopped: ' + info.data.status.error} /> : null}
       {last ? <>
         <div className="dim small">Test of {fmtTime(last.at)}{last.username ? ' by ' + last.username : ''} · {last.seconds} s per level · {last.hardware.cpu}, {last.hardware.cores} cores, {last.hardware.memoryGb} GB</div>
-        <table className="table compact load-table"><thead><tr><th>Level</th><th>Users</th><th>Requests / s</th><th>95% within</th><th>Errors</th><th>Transactions / s</th><th>CPU Eagle Engine</th><th>CPU computer</th><th>Memory peak</th><th>BizDB</th><th>Recovery</th></tr></thead>
+        <table className="table compact load-table"><thead><tr><th>Level</th><th>Users</th><th>Requests / s</th><th>95% within</th><th>Errors</th><th>Transactions / s</th>{last.extra.workflow ? <th>Workflows / min</th> : null}<th>CPU Eagle Engine</th><th>CPU computer</th><th>Memory peak</th><th>BizDB</th><th>Recovery</th></tr></thead>
           <tbody>{last.levels.map((l) => (
             <tr key={l.id} className={'load-' + l.id}><td><b>{l.label}</b></td><td>{l.users}</td><td className="mono">{l.requestsPerSecond}</td><td className="mono">{ms(l.p95)}</td>
               <td className={l.errors ? 'c-red' : ''}>{l.errors}{l.limited ? ' (+' + l.limited + ' limited)' : ''}</td><td className="mono">{l.transactionsPerSecond}</td>
-              <td className="mono">{l.cpuEngine} %</td><td className="mono">{l.cpuComputer} %</td><td className="mono">{l.memoryPeakMb} MB</td><td className="mono">{l.databaseMb} MB</td><td className="mono">{num(l.recoveryMs, ' ms')}</td></tr>
+              {last.extra.workflow ? <td className="mono" title={'95% within ' + ms(l.workflowP95 === undefined ? null : l.workflowP95)}>{num(l.workflowsPerMinute)}{l.workflowErrors ? ' (' + l.workflowErrors + ' failed)' : ''}</td> : null}
+              <td className="mono" title={l.cpuClients !== undefined ? 'Virtual users: ' + l.cpuClients + ' %' : 'Virtual users ran inside Eagle Engine in this test'}>{l.cpuEngine} %</td><td className="mono">{l.cpuComputer} %</td><td className="mono">{l.memoryPeakMb} MB</td><td className="mono">{l.databaseMb} MB</td><td className="mono">{num(l.recoveryMs, ' ms')}</td></tr>
           ))}</tbody></table>
         <div className="info-rows mt">
-          <span>Workflow throughput</span><span>busiest minute of the last 7 days: {last.extra.workflowsPerMinutePeak} completed workflows ({last.extra.workflowsLast7Days} in 7 days)</span>
+          {last.extra.workflow ? <><span>Workflow under load</span><span>{last.extra.workflow}: {last.levels.map((l) => l.label + ' ' + num(l.workflowsPerMinute) + ' / min, 95% within ' + ms(l.workflowP95 === undefined ? null : l.workflowP95)).join(' · ')}</span></> : null}
+          <span>Workflow throughput</span><span>in daily use, busiest minute of the last 7 days: {last.extra.workflowsPerMinutePeak} completed workflows ({last.extra.workflowsLast7Days} in 7 days)</span>
           <span>AI inference</span><span>{last.extra.aiInferences ? last.extra.aiInferences + ' answers in 30 days, ' + last.extra.aiAvgMs + ' ms on average' : 'no AI answers in the last 30 days'}</span>
           <span>Restore time</span><span>{last.extra.restores ? last.extra.restores + ' restores or test restores, ' + ms(last.extra.restoreAvgMs) + ' on average' : 'no restore yet (Backup › Test restore)'}</span>
         </div>

@@ -10,6 +10,7 @@ import { Icon } from '@shared/icons';
 import { ActionCards, ModuleTiles, Timeline, QuickActions } from '../overview';
 import { openStudio } from '../App';
 import { ModuleStore, Extensions, InstallPlanDialog, ExtensionEditor } from './Modules';
+import DependencyPicker from '../lib/DependencyPicker';
 
 interface Pkg { id: number; name: string; version: string; description: string | null; projectCode: string | null; status: string; checksum: string; dependencies: Record<string, string>; sizeBytes: number; source: string; createdBy: string; createdAt: string; installedAt: string | null; installedBy: string | null; summary?: any; contents?: any; manifest?: any;
   signed?: boolean; signer?: { keyId: string; name: string | null; trusted: boolean } | null }
@@ -235,15 +236,15 @@ function PackageDetail({ id, onChanged, onDeleted }: { id: number; onChanged(): 
   );
 }
 
-function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): void }) {
+export function BuildDialog({ onClose, onBuilt, projectId: forProject }: { onClose(): void; onBuilt(p: Pkg): void; projectId?: number }) {
   const ws = useWs();
   const projects = useLoad(() => get<{ items: Project[] }>('/projects'), []);
-  const [projectId, setProjectId] = useState(ws.projectId ? String(ws.projectId) : '');
+  const [projectId, setProjectId] = useState(forProject ? String(forProject) : ws.projectId ? String(ws.projectId) : '');
   const proj = projects.data ? projects.data.items.find((p) => String(p.id) === projectId) : undefined;
   const [name, setName] = useState('');
   const [version, setVersion] = useState('');
   const [description, setDescription] = useState('');
-  const [deps, setDeps] = useState('');
+  const [deps, setDeps] = useState<Record<string, string>>({});
   const [store, setStore] = useState<{ category: string; summary: string; author: string }>({ category: '', summary: '', author: '' });
   const [extensions, setExtensions] = useState<any[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -265,7 +266,7 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
           setSetup((doc.contents && doc.contents.setup) || {}); setSetupFrom(mine.version);
           setExtensions((doc.contents && doc.contents.extensions) || []);
           const m = doc.manifest || {}; setStore({ category: m.category || '', summary: m.summary || '', author: m.author || '' });
-          setDeps(Object.keys(m.dependencies || {}).map((k) => k + '@' + m.dependencies[k]).join(' '));
+          setDeps(Object.assign({}, m.dependencies || {}));
         }
       }).catch(() => undefined);
     }, 300);
@@ -273,8 +274,7 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
   }, [name, setupTouched]); // a change by the user cancels a pending load
   return (
     <Modal title="Build package" icon="package" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} disabled={!projectId} onClick={async () => {
-      const dependencies: Record<string, string> = {};
-      for (const d of deps.split(/[,\s]+/).filter(Boolean)) { const m = /^([a-z0-9._-]+)@(.+)$/i.exec(d); if (!m) { setErr('Dependencies look like name@^1.0.0'); return; } dependencies[m[1]] = m[2]; }
+      const dependencies = deps;
       setBusy(true); setErr(null);
       try { const p = await post<Pkg>('/packages/build', { projectId: Number(projectId), name, version, description, dependencies, setup: cleanSetup(setup),
         extensions: extensions.filter((x) => x.ops && x.ops.length), category: store.category, summary: store.summary, author: store.author }); ws.log('success', 'Packages', 'Built ' + p.name + '@' + p.version); onBuilt(p); onClose(); }
@@ -287,14 +287,14 @@ function BuildDialog({ onClose, onBuilt }: { onClose(): void; onBuilt(p: Pkg): v
         <Field label="Package name"><Input value={name} onValue={setName} /></Field>
         <Field label="Version" hint="Semantic version, e.g. 1.2.0"><Input value={version} onValue={setVersion} /></Field>
         <Field label="Description" wide><Input value={description} onValue={setDescription} /></Field>
-        <Field label="Dependencies" wide hint="Space or comma separated, e.g. common-lib@^1.0.0"><Input value={deps} onValue={setDeps} /></Field>
+        <Field label="Dependencies" wide hint="Packages this one needs, and the versions it accepts"><DependencyPicker value={deps} onValue={(v) => { setSetupTouched(true); setDeps(v); }} exclude={name} /></Field>
         <Field label="Category" hint="Module store group, e.g. Accounting"><Input value={store.category} onValue={(v) => setStore(Object.assign({}, store, { category: v }))} /></Field>
         <Field label="Author"><Input value={store.author} onValue={(v) => setStore(Object.assign({}, store, { author: v }))} /></Field>
         <Field label="Summary" wide hint="One line shown in the module store"><Input value={store.summary} onValue={(v) => setStore(Object.assign({}, store, { summary: v }))} /></Field>
       </div>
       {proj ? <p className="dim small">Includes the project's {proj.counts.activities} activities, {proj.counts.scripts} scripts, {proj.counts.workflows} workflows, and its resources.</p> : null}
       <SetupEditor setup={setup} onChange={(s) => { setSetupTouched(true); setSetup(s); }} from={setupFrom} />
-      <ExtensionEditor value={extensions} onChange={(v) => { setSetupTouched(true); setExtensions(v); }} dependencies={deps.split(/[,\s]+/).filter(Boolean).map((d) => d.split('@')[0])} />
+      <ExtensionEditor value={extensions} onChange={(v) => { setSetupTouched(true); setExtensions(v); }} dependencies={Object.keys(deps)} />
     </Modal>
   );
 }
@@ -309,7 +309,14 @@ function cleanSetup(s: any) {
   if (!out.deploy) delete out.deploy;
   return Object.keys(out).length ? out : undefined;
 }
-const csv = (v: string) => v.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+// A list of codes picked from known ones (no typed, comma separated lists): chips with ×, and "+ <addLabel>".
+function PickList({ value, options, addLabel, onValue }: { value: string[]; options: { value: string; label: string }[]; addLabel: string; onValue(v: string[]): void }) {
+  const left = options.filter((o) => value.indexOf(o.value) < 0);
+  return <div className="chips">
+    {value.map((v) => <span key={v} className="chip-check on">{v}<button className="x" title="Remove" onClick={() => onValue(value.filter((x) => x !== v))}><Icon name="x" size={10} /></button></span>)}
+    {left.length ? <Select value="" placeholder={addLabel} onValue={(v) => { if (v) onValue(value.concat([v])); }} options={left} /> : null}
+  </div>;
+}
 
 function SetupEditor({ setup, onChange, from }: { setup: any; onChange(s: any): void; from: string }) {
   const s = setup || {};
@@ -318,6 +325,15 @@ function SetupEditor({ setup, onChange, from }: { setup: any; onChange(s: any): 
   const setRow = (k: string, i: number, p: any) => set({ [k]: list(k).map((x, j) => (j === i ? Object.assign({}, x, p) : x)) });
   const delRow = (k: string, i: number) => set({ [k]: list(k).filter((_, j) => j !== i) });
   const kept = ['seed', 'devices', 'triggers'].filter((k) => list(k).length).map((k) => list(k).length + ' ' + k);
+  // Permissions and roles to pick from: this package's own, then those Eagle Engine already has.
+  const known = useLoad(() => Promise.all([
+    get<{ items: { code: string; description: string }[] }>('/permissions').then((r) => r.items).catch(() => []),
+    get<{ items: { code: string; name: string }[] }>('/roles').then((r) => r.items).catch(() => [])
+  ]), []);
+  const permOptions = list('permissions').filter((p) => p.code).map((p) => ({ value: p.code, label: p.code + (p.description ? ' · ' + p.description : '') }))
+    .concat(((known.data && known.data[0]) || []).filter((p) => !list('permissions').some((x) => x.code === p.code)).map((p) => ({ value: p.code, label: p.code + (p.description ? ' · ' + p.description : '') })));
+  const roleOptions = list('roles').filter((r) => r.code).map((r) => ({ value: r.code, label: r.code + (r.name ? ' · ' + r.name : '') }))
+    .concat(((known.data && known.data[1]) || []).filter((r) => !list('roles').some((x) => x.code === r.code)).map((r) => ({ value: r.code, label: r.code + (r.name ? ' · ' + r.name : '') })));
   return (
     <div className="pkg-setup">
       <h4>Setup on install {from ? <small className="dim">(from version {from})</small> : null}</h4>
@@ -339,7 +355,7 @@ function SetupEditor({ setup, onChange, from }: { setup: any; onChange(s: any): 
         {list('roles').map((r, i) => <tr key={i}>
           <td><Input value={r.code || ''} placeholder="role_code" onValue={(v) => setRow('roles', i, { code: v.toLowerCase().replace(/[^a-z0-9_]/g, '') })} /></td>
           <td><Input value={r.name || ''} placeholder="Name" onValue={(v) => setRow('roles', i, { name: v })} /></td>
-          <td><Input value={(r.permissions || []).join(', ')} placeholder="permissions, comma separated" onValue={(v) => setRow('roles', i, { permissions: csv(v) })} /></td>
+          <td><PickList value={r.permissions || []} options={permOptions} addLabel="+ permission" onValue={(v) => setRow('roles', i, { permissions: v })} /></td>
           <td><button className="x" onClick={() => delRow('roles', i)}><Icon name="trash" size={12} /></button></td></tr>)}
       </tbody></table>
       <Btn small icon="plus" onClick={() => set({ roles: list('roles').concat([{ code: '', name: '', permissions: [] }]) })}>Add role</Btn>
@@ -348,7 +364,7 @@ function SetupEditor({ setup, onChange, from }: { setup: any; onChange(s: any): 
         {list('business').map((b, i) => <tr key={i}>
           <td><Input value={b.code || ''} placeholder="CODE" onValue={(v) => setRow('business', i, { code: v.toUpperCase().replace(/[^A-Z0-9_-]/g, '') })} /></td>
           <td><Input value={b.name || ''} placeholder="Name" onValue={(v) => setRow('business', i, { name: v })} /></td>
-          <td><Input value={(b.accessRoles || []).join(', ')} placeholder="roles that may open the applications" onValue={(v) => setRow('business', i, { accessRoles: csv(v) })} /></td>
+          <td><PickList value={b.accessRoles || []} options={roleOptions} addLabel="+ role that may open the applications" onValue={(v) => setRow('business', i, { accessRoles: v })} /></td>
           <td><button className="x" onClick={() => delRow('business', i)}><Icon name="trash" size={12} /></button></td></tr>)}
       </tbody></table>
       <Btn small icon="plus" onClick={() => set({ business: list('business').concat([{ code: '', name: '', accessRoles: [] }]) })}>Add registration</Btn>

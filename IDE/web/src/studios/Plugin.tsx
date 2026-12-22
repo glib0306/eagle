@@ -1,24 +1,26 @@
-// Plugin designer (resource kind "plugin"): handlers written in JavaScript that Simple Business Activities, workflows
-// and packages use like the built-in ones. Eagle Engine runs them in the Business Script sandbox with the rights of
-// the user they run for (a plugin never adds rights). Saving registers them at once.
-import { useEffect, useState } from 'react';
+// Plugin designer (resource kind "plugin"): handlers that Simple Business Activities, workflows and packages use like
+// the built-in ones, built with the same blocks as Business Scripts (the JavaScript behind them is shown in expert
+// mode). Eagle Engine runs them in the Business Script sandbox with the rights of the user they run for (a plugin never
+// adds rights). Saving registers them at once.
+import { useEffect, useMemo, useState } from 'react';
 import { post, errorText, Activity } from '../api';
 import { useWs } from '../store';
 import { Btn, Select, Input, Field, ArgsEditor, PropSection, Empty, useToolbox, DOMAINS } from '../ui';
 import { Icon } from '@shared/icons';
 import { CodeEditor } from '../lib/CodeEditor';
+import LogicEditor from './LogicEditor';
+import { parseSource, compile, emptyLogic, helloLogic } from '../lib/logic';
+import { useExpert, setExpert } from '../lib/expert';
+import { PermissionSelect } from '../lib/PermissionPicker';
 import { DesignerProps } from './index';
 
 interface Arg { name: string; type: string; required?: boolean; default?: any; description?: string }
 interface PHandler { name: string; description?: string; domain?: string; permission?: string; timeoutMs?: number; inputs?: Arg[]; source: string }
 export interface PluginContent { prefix: string; description?: string; handlers: PHandler[] }
 
-const SAMPLE = '// input: the handler\'s inputs; eagle: data, call, publish, log, user (as in Business Scripts)\n' +
-  'eagle.log(\'Hello from \' + eagle.user.username);\nreturn { text: \'Hello \' + (input.name || \'world\') };\n';
-
 export function newHandler(prefix: string, taken: string[]): PHandler {
   let i = 1; while (taken.indexOf(prefix + '.handler' + i) >= 0) i++;
-  return { name: prefix + '.handler' + i, description: '', domain: 'common', inputs: [{ name: 'name', type: 'string' }], source: SAMPLE };
+  return { name: prefix + '.handler' + i, description: '', domain: 'common', inputs: [{ name: 'name', type: 'string' }], source: compile(helloLogic()).code };
 }
 
 export default function PluginDesigner({ res, content, setContent, readOnly, register, active, tabKey }: DesignerProps) {
@@ -26,6 +28,10 @@ export default function PluginDesigner({ res, content, setContent, readOnly, reg
   const c: PluginContent = { prefix: content.prefix || '', description: content.description || '', handlers: content.handlers || [] };
   const [sel, setSel] = useState(0);
   const h = c.handlers[Math.min(sel, c.handlers.length - 1)];
+  const expert = useExpert();
+  const [view, setView] = useState<'blocks' | 'code'>('blocks');
+  const showBlocks = view === 'blocks' || !expert;
+  const logic = useMemo(() => (h ? parseSource(h.source) : null), [h ? h.source : '']); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (patch: Partial<PluginContent>) => setContent(Object.assign({}, c, patch));
   const setH = (patch: Partial<PHandler>) => set({ handlers: c.handlers.map((x, i) => (x === h ? Object.assign({}, x, patch) : x)) });
   const short = h ? h.name.split('.').slice(1).join('.') : '';
@@ -68,14 +74,29 @@ export default function PluginDesigner({ res, content, setContent, readOnly, reg
             <Field label="Name"><div className="plugin-name"><span className="mono dim">{c.prefix || '?'}.</span><Input value={short} disabled={readOnly} onValue={(v) => setH({ name: c.prefix + '.' + v.replace(/[^A-Za-z0-9_]/g, '') })} /></div></Field>
             <Field label="Description"><Input value={h.description || ''} disabled={readOnly} onValue={(v) => setH({ description: v })} /></Field>
             <Field label="Domain"><Select value={h.domain || 'common'} disabled={readOnly} onValue={(v) => setH({ domain: v })} options={DOMAINS.map((d) => ({ value: d, label: d.toUpperCase() }))} /></Field>
-            <Field label="Permission (optional)" hint="Users need it to run the handler"><Input value={h.permission || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => setH({ permission: v || undefined })} /></Field>
+            <Field label="Permission (optional)" hint="Users need it to run the handler"><PermissionSelect value={h.permission || ''} disabled={readOnly} onValue={(v) => setH({ permission: v || undefined })} /></Field>
             <Field label="Timeout (ms)"><Input value={h.timeoutMs ? String(h.timeoutMs) : ''} disabled={readOnly} placeholder="server default" onValue={(v) => setH({ timeoutMs: Number(v.replace(/[^0-9]/g, '')) || undefined })} /></Field>
             <span className="grow" />
             <Btn small icon="zap" onClick={makeActivity}>Make an activity</Btn>
             {!readOnly && c.handlers.length > 1 ? <Btn small kind="danger" icon="trash" onClick={dropHandler}>Remove handler</Btn> : null}
           </div>
           <PropSection title="Inputs" count={(h.inputs || []).length}><ArgsEditor value={h.inputs || []} readOnly={readOnly} direction="IN" onValue={(v) => setH({ inputs: v })} /></PropSection>
-          <div className="plugin-code"><CodeEditor value={h.source} readOnly={readOnly} onChange={(v) => setH({ source: v })} /></div>
+          <div className="lang-tabs">
+            <button className={showBlocks ? 'on' : ''} onClick={() => setView('blocks')}><Icon name="puzzle" size={13} /> Blocks</button>
+            {expert ? <button className={!showBlocks ? 'on' : ''} onClick={() => setView('code')} title="The JavaScript Eagle Engine runs (expert mode)"><Icon name="code" size={13} /> JavaScript</button> : null}
+          </div>
+          {showBlocks ? (
+            logic ? <div className="plugin-blocks"><LogicEditor key={h.name + sel} logic={logic} onChange={(l) => setH({ source: compile(l).code })} readOnly={readOnly} expert={expert} current={null} /></div>
+              : <div className="logic-handwritten">
+                <Icon name="code" size={40} className="c-blue" />
+                <b>{h.name} is written in JavaScript</b>
+                <span className="dim">It was written as code, so it has no blocks. Turn on expert mode to read and change the code, or rebuild it with blocks (the code is replaced; earlier versions stay in Versions).</span>
+                <div className="row gap">
+                  {!expert ? <Btn icon="code" onClick={() => { setExpert(true); setView('code'); }}>Turn on expert mode</Btn> : <Btn icon="code" onClick={() => setView('code')}>Show the code</Btn>}
+                  <Btn kind="primary" icon="puzzle" disabled={readOnly} onClick={() => { if (window.confirm('Replace the JavaScript of ' + h.name + ' with blocks? Earlier versions stay in Versions.')) setH({ source: compile(emptyLogic(h.description || h.name)).code }); }}>Rebuild with blocks</Btn>
+                </div>
+              </div>
+          ) : <div className="plugin-code"><CodeEditor value={h.source} readOnly={readOnly} onChange={(v) => setH({ source: v })} /></div>}
         </div>
       ) : <Empty icon="plug">Add a handler to the plugin.</Empty>}
     </div>

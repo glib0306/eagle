@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { Icon } from '@shared/icons';
 import { useExpert } from './expert';
 
-export interface FormArg { name: string; type?: string; required?: boolean; description?: string; default?: any }
+export interface FormArg { name: string; type?: string; required?: boolean; description?: string; default?: any; choices?: string[] }
 type Kind = 'text' | 'number' | 'bool' | 'date' | 'empty' | 'list' | 'group';
 const KINDS: { k: Kind; label: string }[] = [
   { k: 'text', label: 'Text' }, { k: 'number', label: 'Number' }, { k: 'bool', label: 'Yes / no' }, { k: 'date', label: 'Date' },
@@ -102,6 +102,7 @@ function GroupEditor({ value, onValue, disabled, args, depth }: { value: Record<
           : <NameIn name={n} disabled={disabled} taken={(t) => Object.prototype.hasOwnProperty.call(value, t)} onName={(t) => rename(n, t)} />}
         <KindPick k={k} fixed={fixed} disabled={disabled} onKind={(nk) => setKey(n, convert(v, nk))} />
         <span className="vf-val">{k === 'group' || k === 'list' ? (!has && !disabled ? <button className="xb-add" onClick={() => setKey(n, blank(k))}>set</button> : null)
+          : a && a.choices && k === 'text' ? <select className="vf-in" disabled={disabled} value={has ? String(v) : ''} onChange={(e) => setKey(n, e.target.value || undefined)}><option value="">(choose)</option>{(has && a.choices.indexOf(String(v)) < 0 ? [String(v)] : []).concat(a.choices).map((o) => <option key={o} value={o}>{o}</option>)}</select>
           : <Scalar k={k} value={has ? v : a && a.default !== undefined ? a.default : blank(k)} disabled={disabled} onValue={(x) => setKey(n, x)} />}
           {a && a.description ? <small className="dim vf-hint">{a.description}</small> : null}</span>
         {!disabled && has ? <button className="x" title={a ? 'Leave out' : 'Remove'} onClick={() => setKey(n, undefined)}><Icon name={a ? 'x' : 'trash'} size={11} /></button> : null}

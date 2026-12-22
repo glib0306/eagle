@@ -113,7 +113,7 @@
     await waitFor(() => /execution #\d+/.test(text()) && /"total": 6/.test(text()), 20000, 'server result');
   });
 
-  await step('Spreadsheet: enter a formula in a cell, see the value, save', async () => {
+  await step('Spreadsheet: enter a formula in a cell, see the value; build one with the Function panel from selected cells; save', async () => {
     await open('Spreadsheet', 'SHEET_Ui');
     const td = pane().querySelectorAll('.sheet tbody tr')[2].querySelectorAll('td')[0]; // A3
     mouse(td, 'mousedown', 0, 0);
@@ -123,6 +123,22 @@
     setValue(input, '=SUM(A1:A2)*10'); await sleep(50);
     key(input, 'Enter');
     await waitFor(() => pane().querySelectorAll('.sheet tbody tr')[2].querySelectorAll('td')[0].innerText.trim() === '50', 3000, 'A3 = 50');
+    // Without typing: Function, choose "Total of the numbers", select A1:A2 in the sheet, take it, put it into A4.
+    const cellAt = (r) => pane().querySelectorAll('.sheet tbody tr')[r].querySelectorAll('td')[0];
+    mouse(cellAt(3), 'mousedown', 0, 0); await sleep(50);
+    button(pane().querySelector('.toolbar-row'), 'Function').click();
+    const fw = await waitFor(() => pane().querySelector('.formula-wizard'), 3000, 'function panel');
+    const sumFn = Array.from(fw.querySelectorAll('.fw-fn')).find((b) => /Total of the numbers/.test(b.innerText));
+    if (!sumFn) throw new Error('no "Total of the numbers" function to choose');
+    sumFn.click(); await sleep(100);
+    mouse(cellAt(0), 'mousedown', 0, 0); await sleep(50);
+    cellAt(1).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, shiftKey: true })); await sleep(100);
+    const take = await waitFor(() => Array.from(pane().querySelectorAll('.formula-wizard .fw-arg button')).find((b) => /A1:A2/.test(b.innerText)), 3000, 'the selected cells A1:A2 offered');
+    take.click(); await sleep(100);
+    await waitFor(() => pane().querySelector('.fw-result b').innerText.trim() === '5', 3000, 'the result 5 shown before it is put in');
+    button(pane().querySelector('.formula-wizard'), 'Put into A4').click();
+    await waitFor(() => cellAt(3).innerText.trim() === '5' && !pane().querySelector('.formula-wizard'), 3000, 'A4 = 5 from =SUM(A1:A2)');
+    if (cellAt(3).title !== '=SUM(A1:A2)') throw new Error('A4 holds ' + cellAt(3).title);
     button(pane().querySelector('.designer-head'), 'Save').click();
     await waitFor(() => /· v2/.test(pane().querySelector('.designer-head').innerText), 10000, 'spreadsheet saved');
   });
@@ -182,9 +198,17 @@
     await waitFor(() => Array.from(document.querySelectorAll('.etab.on')).some((t) => t.innerText.indexOf('DT_UiDisc') >= 0), 10000, 'decision table tab');
     const grid = await waitFor(() => pane().querySelector('table.dt-grid'), 10000, 'decision grid');
     if (grid.querySelectorAll('tbody tr').length !== 2) throw new Error('the new table should start with 2 rules');
-    // Rule 1: amount >= 500 -> "high" (was >= 1000).
-    setValue(grid.querySelector('tbody tr td.dt-in input'), '>= 500');
+    // Rule 1: amount >= 500 -> "high" (was >= 1000), chosen and filled in, not typed as a test.
+    const cell = grid.querySelector('tbody tr td.dt-in');
+    const test = cell.querySelector('select.dt-k');
+    if (!test || test.value !== '>=') throw new Error('rule 1 should show the test ≥ to choose, not text: ' + cell.innerHTML.slice(0, 200));
+    const amount = cell.querySelector('input.dt-v');
+    if (!amount || amount.value !== '1000' || amount.type !== 'number') throw new Error('rule 1 should show the number 1000 in a number field');
+    const then = grid.querySelector('tbody tr td.dt-out');
+    if (then.querySelector('select.dt-k').value !== 'value' || then.querySelector('input.dt-v').value !== 'high') throw new Error('rule 1 should give the value high');
+    setValue(amount, '500'); key(amount, 'Enter');
     await sleep(200);
+    if (cell.querySelector('input.dt-v').value !== '500') throw new Error('the amount was not kept');
     const side = pane().querySelector('.dt-side');
     const amountRow = await waitFor(() => Array.from(side.querySelectorAll('.vf-row')).find((r) => /amount/.test(r.innerText)), 5000, 'amount field of the test form');
     setValue(amountRow.querySelector('input'), '700');
@@ -270,6 +294,9 @@
     const prefix = Array.from(side.querySelectorAll('.field')).find((f) => f.querySelector('span').innerText === 'Prefix').querySelector('input');
     setValue(prefix, 'uihello');
     await waitFor(() => /uihello\.hello/.test(side.innerText), 3000, 'handler renamed with the prefix');
+    // The handler is built with blocks; JavaScript is only for expert mode.
+    await waitFor(() => pane().querySelectorAll('.plugin-blocks .logic-block').length >= 2, 5000, 'the handler shown as blocks');
+    if (pane().querySelector('.plugin-code')) throw new Error('the handler code is shown outside expert mode');
     button(pane().querySelector('.designer-head'), 'Save').click();
     await waitFor(() => /v2/.test(pane().querySelector('.designer-head').innerText), 10000, 'plugin saved as v2');
     button(pane().querySelector('.plugin-head'), 'Make an activity').click();
@@ -289,6 +316,12 @@
     await open('Business Interface', 'PG_UiBehave');
     const tb = await waitFor(() => pane().querySelector('.palette'), 5000, 'component palette');
     ['Tabs', 'Search', 'Signature', 'File / image upload'].forEach((t) => { if (!Array.from(tb.querySelectorAll('button')).some((b) => b.title === t)) throw new Error('palette lacks ' + t); });
+    // No typed syntax: the label's Show when is shown as blocks read back in words.
+    const lab = await waitFor(() => Array.from(pane().querySelectorAll('.ui-canvas .ui-ctl.t-label')).find((x) => /Only on Details/.test(x.innerText)), 5000, 'the Details label on the canvas');
+    const lc = center(lab); mouse(lab, 'mousedown', lc.x, lc.y); mouse(pane().querySelector('.ui-canvas-wrap'), 'mouseup', lc.x, lc.y);
+    const showWhen = await waitFor(() => Array.from(pane().querySelectorAll('.props-panel .field')).find((f) => f.querySelector('span') && f.querySelector('span').innerText.trim() === 'Show when'), 5000, 'Show when field');
+    const say = await waitFor(() => showWhen.querySelector('.xb-say'), 3000, 'Show when as blocks');
+    if (showWhen.querySelector('input.xb-src')) throw new Error('Show when is a text box');
     button(pane().querySelector('.tabs'), 'Preview (live)').click();
     const run = await waitFor(() => pane().querySelector('.ui-canvas.run'), 5000, 'live preview');
     const label = () => Array.from(run.querySelectorAll('.ui-ctl.t-label')).find((x) => /Only on Details/.test(x.innerText));
@@ -648,7 +681,14 @@
     // Print layout: turned on, a note typed; the preview shows the lines table and the total.
     const pp = () => Array.from(pane().querySelectorAll('.behaviour .panel')).find((p) => p.querySelector('header').innerText.trim().indexOf('Print layout') === 0);
     pp().querySelector('header button.toggle').click(); await sleep(200);
-    setValue(await waitFor(() => pp().querySelector('textarea'), 3000, 'note box'), 'Thank you for order {no}'); await sleep(150);
+    // The note is text plus a document value picked from "+ value" (no typed {column}).
+    const noteField = () => Array.from(pp().querySelectorAll('.field')).find((f) => f.querySelector('span') && f.querySelector('span').textContent.trim() === 'Note at the bottom');
+    const noteIn = await waitFor(() => noteField() && noteField().querySelector('input'), 3000, 'note box');
+    if (noteIn.classList.contains('xb-in')) {
+      setValue(noteIn, 'Thank you for order '); await sleep(150);
+      setValue(await waitFor(() => noteField().querySelector('select.xb-add'), 3000, 'note value picker'), 'no'); await sleep(150);
+      if (!noteField().querySelector('.xb-chip')) throw new Error('the note shows no value chip');
+    } else { setValue(noteIn, 'Thank you for order {{ no }}'); await sleep(150); } // expert mode: the template as text
     button(pp(), 'Preview').click();
     const frame = await waitFor(() => pp().querySelector('iframe.print-preview'), 3000, 'preview');
     const html = frame.getAttribute('srcdoc') || frame.srcdoc;
@@ -743,6 +783,16 @@
     setValue(targetSel, 'pressure'); await sleep(100);
     for (const f of ['temp', 'speed']) Array.from(modal.querySelectorAll('.model-cols label')).find((l) => new RegExp('^' + f + '\\b').test(l.innerText.trim())).querySelector('input').click();
     await sleep(100);
+    // No JSON: a filter line from pickers (temp is not empty: every row) and the algorithm's setting as a number field.
+    button(modal, 'Add filter').click();
+    const fl = await waitFor(() => modal.querySelector('.model-filters .row'), 3000, 'filter line');
+    setValue(fl.querySelectorAll('select')[0], 'temp'); await sleep(50);
+    setValue(fl.querySelectorAll('select')[1], 'notnull'); await sleep(50);
+    if (fl.querySelector('input')) throw new Error('"is not empty" still asks for a value');
+    if (modal.querySelector('.jsonbox, .vf-group')) throw new Error('the model dialog still shows a JSON box');
+    const smooth = Array.from(modal.querySelectorAll('.model-params label')).find((l) => /Smoothing/.test(l.innerText));
+    if (!smooth) throw new Error('no Smoothing setting for the linear model');
+    setValue(smooth.querySelector('input'), '0.001'); await sleep(50);
     button(modal, 'Create').click();
     await waitFor(() => !document.querySelector('.modal') && /M_UiPress/.test(st.querySelector('.model-detail').innerText), 8000, 'model created and shown');
     button(st.querySelector('.model-detail'), 'Train new version').click();
@@ -771,7 +821,13 @@
     setValue(pin[0], 'uitests.view'); setValue(pin[1], 'See the UI tests'); await sleep(100);
     button(modal, 'Add role').click(); await sleep(100);
     const rin = setupBox.querySelectorAll('table.grid-table')[1].querySelectorAll('input');
-    setValue(rin[0], 'ui_viewer'); setValue(rin[1], 'UI viewer'); setValue(rin[2], 'uitests.view, executions.view'); await sleep(100);
+    setValue(rin[0], 'ui_viewer'); setValue(rin[1], 'UI viewer'); await sleep(100);
+    // The role's permissions are picked, not typed as a list: this package's own, then one Eagle Engine already has.
+    const permPick = () => setupBox.querySelectorAll('table.grid-table')[1].querySelector('select');
+    setValue(await waitFor(() => { const s = permPick(); return s && Array.from(s.options).some((o) => o.value === 'uitests.view') && s; }, 3000, 'permission picker'), 'uitests.view'); await sleep(100);
+    setValue(await waitFor(() => { const s = permPick(); return s && Array.from(s.options).some((o) => o.value === 'executions.view') && s; }, 5000, 'known permissions'), 'executions.view'); await sleep(100);
+    if (!/uitests\.view/.test(setupBox.innerText) || !/executions\.view/.test(setupBox.innerText)) throw new Error('role permissions: ' + setupBox.innerText);
+    if (!modal.querySelector('.dep-picker')) throw new Error('no dependency picker in the build dialog');
     button(modal, 'Build').click();
     await waitFor(() => !document.querySelector('.modal'), 15000, 'package built');
   });

@@ -26,7 +26,8 @@ r.post('/performance/check', P('monitoring.view'), wrap(async (req, res) => {
 
 // Load test (core/loadtest.js, SRS 15.3): three levels of concurrent users, in the background; one at a time.
 //   GET  /performance/load              the levels, the test running now and the saved ones (monitoring.view)
-//   POST /performance/load { levels?, seconds?, users? }   starts one (server.control: it loads the whole server)
+//   POST /performance/load { levels?, seconds?, users?, workflow?, workflowInput? }   starts one (server.control: it loads
+//        the whole server); workflow: the code of a workflow that runs by itself, run again and again during the load
 r.get('/performance/load', P('monitoring.view'), wrap(async (req, res) => {
   const lt = require('../core/loadtest');
   res.json({ levels: lt.LEVELS, status: lt.status(), runs: await lt.runs(req.query.limit) });
@@ -34,8 +35,8 @@ r.get('/performance/load', P('monitoring.view'), wrap(async (req, res) => {
 r.post('/performance/load', P('server.control'), wrap(async (req, res) => {
   const headers = {};
   ['authorization', 'cookie'].forEach((h) => { if (req.headers[h]) headers[h] = req.headers[h]; });
-  const st = require('../core/loadtest').start(req.body || {}, headers, req.user.username);
-  await audit.record(req, 'performance.load', { resourceType: 'performance', resourceId: 'load', details: { levels: st.levels, seconds: st.seconds } });
+  const st = await require('../core/loadtest').start(req.body || {}, headers, req.user);
+  await audit.record(req, 'performance.load', { resourceType: 'performance', resourceId: 'load', details: { levels: st.levels, seconds: st.seconds, workflow: st.workflow } });
   res.status(202).json(st);
 }));
 

@@ -498,6 +498,20 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .fx { font-style: italic; color: var(--dim); font-weight: 700; }
 .formula-bar { flex: 1; min-width: 200px; }
 .sheet-scroll { flex: 1; overflow: auto; min-height: 0; background: #081426; }
+.sheet-body { flex: 1; display: flex; min-height: 0; }
+.sheet-body > .sheet-scroll { min-width: 0; }
+.fw-wrap { flex: none; display: flex; }
+.formula-wizard { width: 300px; border-left: 1px solid var(--line); background: var(--bg2); display: flex; flex-direction: column; overflow: auto; }
+.fw-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.fw-list { padding: 6px; }
+.fw-group { margin: 8px 4px 2px; text-transform: uppercase; letter-spacing: .04em; }
+.fw-fn { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 5px 8px; background: transparent; border: none; border-radius: 4px; color: var(--text); text-align: left; cursor: pointer; }
+.fw-fn:hover { background: var(--panel2); }
+.fw-args { display: flex; flex-direction: column; gap: 10px; padding: 10px; }
+.fw-arg { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.fw-in { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.fw-in input { flex: 1; min-width: 60px; }
+.fw-result { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 4px; }
 .sheet { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12px; user-select: none; }
 .sheet th { position: sticky; top: 0; background: var(--panel2); color: var(--dim); font-weight: 600; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line2); height: 24px; z-index: 2; }
 .sheet thead th { position: sticky; top: 0; }

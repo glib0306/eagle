@@ -10,7 +10,7 @@ import { useCommands } from '../kinds';
 import { VersionsDialog } from './index';
 import { ExecutionView } from './Activity';
 import * as expr from '@expression';
-import ExprBuilder, { MapBuilder, ExprField } from '../lib/ExprBuilder';
+import ExprBuilder, { MapBuilder, TemplateBuilder, ExprField } from '../lib/ExprBuilder';
 
 export const NODE_TYPES: { type: string; label: string; icon: string; color: string; desc: string }[] = [
   { type: 'start', label: 'Start', icon: 'play', color: '#22d36b', desc: 'Where the workflow begins (exactly one)' },
@@ -395,7 +395,7 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
     if (type === 'task') { n.kind = 'approval'; n.assignee = ''; }
     if (type === 'notify') { n.recipients = []; n.title = ''; }
     if (type === 'loop') { n.mode = 'each'; n.items = ''; n.as = 'item'; }
-    if (type === 'error') n.message = 'Failed: {{lastError}}';
+    if (type === 'error') n.message = 'Failed: {{ vars.lastError }}';
     if (type === 'http') { n.method = 'GET'; n.url = 'http://127.0.0.1/'; n.output = 'response'; }
     if (type === 'ai') { n.prompt = ''; n.output = 'answer'; }
     if (type === 'data') { n.op = 'insert'; n.table = ''; n.values = {}; }
@@ -509,7 +509,13 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
     vars.forEach((v) => add(v.name));
     Object.keys(input && typeof input === 'object' ? input : {}).forEach(add);
     def.nodes.forEach((n) => { if (n.type === 'activity' && !n.output) { const a = (activities.data ? activities.data.items : []).find((x) => x.code === n.ref); if (a) (a.outputArgs || []).forEach((x) => add(x.name)); } });
-    return names.map((n): ExprField => ({ path: 'vars.' + n, label: n, type: 'any' })).concat([{ path: 'currentUser', label: 'user who started it', type: 'text' }]);
+    const out = names.map((n): ExprField => ({ path: 'vars.' + n, label: n, type: 'any' }));
+    // A user task's answer: its output variable (or task) holds decision (approved / rejected), comment and by.
+    def.nodes.filter((n) => n.type === 'task').forEach((n) => {
+      const base = 'vars.' + (n.output || 'task'); const who = n.name || n.id;
+      out.push({ path: base + '.decision', label: 'answer to ' + who + ' (approved / rejected)', type: 'text' }, { path: base + '.comment', label: 'comment on ' + who, type: 'text' }, { path: base + '.by', label: 'who answered ' + who, type: 'text' });
+    });
+    return out.concat([{ path: 'currentUser', label: 'user who started it', type: 'text' }]);
   })();
   const unconfigured = def.nodes.filter((n) => (n.type === 'activity' || n.type === 'script' || n.type === 'event' || n.type === 'decision') && !n.ref).length;
   const badConditions = def.flows.filter((f) => f.condition && expr.validate(String(f.condition))).length;
@@ -567,10 +573,10 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
           {selNode.type === 'assign' ? <PropSection title="Assignments"><MapBuilder value={selNode.assign} disabled={readOnly} fields={wfFields} addLabel="variable" onValue={(v) => updNode({ assign: v || {} })} /></PropSection> : null}
           {selNode.type === 'notify' ? (
             <PropSection title="Message">
-              <p className="dim small">An inbox message in the App Runtime and the IDE. {'{{variable}}'} in the recipients, title and text is replaced by the workflow variable.</p>
+              <p className="dim small">An inbox message in the App Runtime and the IDE. Use + value to put a workflow variable into the title or the text.</p>
               <PropRow label="Recipients"><Recipients value={selNode.recipients || []} disabled={readOnly} roles={people.data ? people.data.roles : []} users={people.data ? people.data.users : []} onValue={(v) => updNode({ recipients: v })} /></PropRow>
-              <PropRow label="Title"><Input value={selNode.title || ''} disabled={readOnly} placeholder="Order {{order}} approved" onValue={(v) => updNode({ title: v })} /></PropRow>
-              <Field label="Text"><textarea rows={3} value={typeof selNode.body === 'string' ? selNode.body : ''} disabled={readOnly} onChange={(e) => updNode({ body: e.target.value || undefined })} /></Field>
+              <Field label="Title"><TemplateBuilder value={selNode.title || ''} fields={wfFields} disabled={readOnly} placeholder="Order approved" onValue={(v) => updNode({ title: v })} /></Field>
+              <Field label="Text"><TemplateBuilder value={typeof selNode.body === 'string' ? selNode.body : ''} fields={wfFields} disabled={readOnly} placeholder="message text" onValue={(v) => updNode({ body: v || undefined })} /></Field>
               <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="(none: number of users told)" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
             </PropSection>
           ) : null}
@@ -589,7 +595,7 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
             <PropSection title="HTTP Call">
               <p className="dim small">Only this computer or the allowed networks, by IP address. The answer is kept as {'{ status, body }'}; an error status fails the step unless allowed.</p>
               <PropRow label="Method"><Select value={selNode.method || 'GET'} disabled={readOnly} onValue={(v) => updNode({ method: v })} options={['GET', 'POST', 'PUT', 'DELETE']} /></PropRow>
-              <Field label="Address" hint="{{variable}} is replaced, e.g. http://192.168.1.20/api/lots/{{lot}}"><Input value={selNode.url || ''} disabled={readOnly} onValue={(v) => updNode({ url: v })} /></Field>
+              <Field label="Address" hint="e.g. http://192.168.1.20/api/lots/ then + value for the lot"><TemplateBuilder value={selNode.url || ''} fields={wfFields} disabled={readOnly} placeholder="http://" onValue={(v) => updNode({ url: v })} /></Field>
               {selNode.method && selNode.method !== 'GET' ? <><div className="dim small">Body (JSON fields from expressions)</div><MapBuilder value={selNode.body as any} disabled={readOnly} fields={wfFields} addLabel="field" onValue={(v) => updNode({ body: v })} /></> : null}
               <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="http" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
               <label className="check"><input type="checkbox" checked={!!selNode.acceptErrors} disabled={readOnly} onChange={(e) => updNode({ acceptErrors: e.target.checked || undefined })} />Go on when the service answers with an error status</label>
@@ -598,7 +604,7 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
           {selNode.type === 'ai' ? (
             <PropSection title="AI Task">
               <p className="dim small">Asked of the local AI model (Settings › Parameters › AI Gateway); the user the workflow runs for needs ai.use.</p>
-              <Field label="Request"><textarea rows={4} value={selNode.prompt || ''} disabled={readOnly} placeholder="Summarise the order {{order}} in one sentence." onChange={(e) => updNode({ prompt: e.target.value })} /></Field>
+              <Field label="Request"><TemplateBuilder value={selNode.prompt || ''} fields={wfFields} disabled={readOnly} placeholder="Summarise this order in one sentence:" onValue={(v) => updNode({ prompt: v })} /></Field>
               <Field label="Instructions (optional)"><Input value={selNode.system || ''} disabled={readOnly} placeholder="Answer briefly." onValue={(v) => updNode({ system: v || undefined })} /></Field>
               <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="answer" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
             </PropSection>
@@ -619,15 +625,15 @@ export default function WorkflowEditor({ id, tab, active }: { id: number; tab: T
             <PropSection title="Wait for Event">
               <p className="dim small">The workflow waits here until the event arrives (and the condition holds) or the time is up; then the error flow or on error applies.</p>
               <PropRow label="Event"><Input list={'evw' + id} value={selNode.event || ''} disabled={readOnly} onValue={(v) => updNode({ event: v })} /><datalist id={'evw' + id}>{(events.data ? events.data.items : []).map((e: any) => <option key={e.code} value={e.code}>{e.name}</option>)}</datalist></PropRow>
-              <Field label="Condition (optional)" hint="event.* is the event's data, e.g. event.lot == vars.lot"><ExprBuilder kind="condition" fields={wfFields} value={selNode.condition || ''} disabled={readOnly} onValue={(v) => updNode({ condition: v || undefined })} /></Field>
+              <Field label="Condition (optional)" hint="Wait only for the events that meet it"><ExprBuilder kind="condition" fields={wfFields} value={selNode.condition || ''} disabled={readOnly} onValue={(v) => updNode({ condition: v || undefined })} /></Field>
               <PropRow label="At most (seconds)"><Input value={String(selNode.timeoutSec || 300)} disabled={readOnly} onValue={(v) => updNode({ timeoutSec: Math.min(86400, Math.max(1, Number(v.replace(/[^0-9]/g, '')) || 300)) })} /></PropRow>
               <PropRow label="Result variable"><Input value={selNode.output || ''} placeholder="event" disabled={readOnly} onValue={(v) => updNode({ output: v || undefined })} /></PropRow>
             </PropSection>
           ) : null}
           {selNode.type === 'error' ? (
             <PropSection title="Error End">
-              <p className="dim small">The run ends as failed with this message ({'{{lastError}}'} is the error of the step before).</p>
-              <Field label="Message"><Input value={selNode.message || ''} disabled={readOnly} onValue={(v) => updNode({ message: v })} /></Field>
+              <p className="dim small">The run ends as failed with this message; + value can put in the error of the step before.</p>
+              <Field label="Message"><TemplateBuilder value={selNode.message || ''} fields={wfFields.concat([{ path: 'vars.lastError', label: 'error of the step before', type: 'text' }])} disabled={readOnly} onValue={(v) => updNode({ message: v })} /></Field>
             </PropSection>
           ) : null}
           {selNode.type === 'activity' || selNode.type === 'script' || selNode.type === 'decision' || selNode.type === 'notify' || selNode.type === 'http' || selNode.type === 'ai' || selNode.type === 'data' || selNode.type === 'wait' ? (

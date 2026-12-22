@@ -11,15 +11,15 @@ import { useWs, useLoad, useTopic } from '../store';
 import { Btn, Select, Field, Input, Tabs, Empty, ErrorBox, Badge, Toggle, Panel, fmtTime, fmtValue } from '../ui';
 import { Icon } from '@shared/icons';
 import { DesignerProps } from './index';
+import { RecipientPicker } from '../lib/People';
 
 interface Chan { id: number; deviceCode: string; code: string; name: string; direction: string; unit: string | null; minValue: number | null; maxValue: number | null; value: number | null }
 const LEVELS = ['HH', 'H', 'L', 'LL'];
-const SEVERITIES = ['critical', 'major', 'minor', 'warning'];
+const SEVERITIES = ['critical', 'major', 'minor'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const OPS = ['>', '>=', '<', '<=', '==', '!='];
 const num = (v: string) => (v === '' ? undefined : Number(v));
 const str = (v: any) => (v === undefined || v === null ? '' : String(v));
-const list = (v: string) => v.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 const stateStatus = (s: string) => (s === 'auto' ? 'completed' : s === 'manual' ? 'pending' : s === 'fault' || s === 'stopped' ? 'failed' : s === 'interlocked' || s === 'no-input' ? 'warning' : 'disabled');
 
 const TABS = [{ id: 'alarms', label: 'Alarms', icon: 'bell' }, { id: 'controls', label: 'Control loops', icon: 'gauge' }, { id: 'history', label: 'History', icon: 'db' }, { id: 'live', label: 'Live', icon: 'signal' }];
@@ -151,13 +151,13 @@ function AlarmCard({ a, inputs, readOnly, onChange, onRemove }: { a: any; inputs
         <Btn small icon="plus" disabled={readOnly || levels.length >= 4} onClick={() => onChange({ levels: levels.concat([{ level: LEVELS.find((x) => !levels.some((l) => l.level === x)) || 'H', value: 0 }]) })}>Level</Btn>
       </div>
       <div className="form-grid">
-        <Field label="Notify" hint="user:name or role:code, separated by commas" wide><Input value={(a.notify || []).join(', ')} disabled={readOnly} onValue={(v) => onChange({ notify: list(v) })} /></Field>
+        <Field label="Notify" hint="Who gets a message when the alarm starts" wide><RecipientPicker value={a.notify || []} disabled={readOnly} onValue={(v) => onChange({ notify: v })} /></Field>
       </div>
       <div className="cps-sub"><b className="small">Escalation while unacknowledged</b>
         {esc.map((e, j) => (
           <div key={j} className="row gap"><span className="small dim">after</span>
             <Input type="number" value={str(e.afterMin)} disabled={readOnly} onValue={(v) => onChange({ escalation: esc.map((x, n) => (n === j ? { ...x, afterMin: num(v) } : x)) })} /><span className="small dim">min notify</span>
-            <Input value={(e.to || []).join(', ')} disabled={readOnly} placeholder="role:maintenance_engineer" onValue={(v) => onChange({ escalation: esc.map((x, n) => (n === j ? { ...x, to: list(v) } : x)) })} />
+            <RecipientPicker value={e.to || []} disabled={readOnly} onValue={(v) => onChange({ escalation: esc.map((x, n) => (n === j ? { ...x, to: v } : x)) })} />
             <button className="icon-btn" disabled={readOnly} onClick={() => onChange({ escalation: esc.filter((_, n) => n !== j) })}><Icon name="x" size={12} /></button>
           </div>))}
         <Btn small icon="plus" disabled={readOnly} onClick={() => onChange({ escalation: esc.concat([{ afterMin: esc.length ? Number(esc[esc.length - 1].afterMin || 0) + 15 : 15, to: [] }]) })}>Step</Btn>

@@ -7,6 +7,7 @@ import { Btn, Field, Input, Select, Toggle, Empty, ErrorBox, Tabs, Badge, fmtTim
 import { Icon } from '@shared/icons';
 import { useSession } from '../admin/store';
 import { DesignerProps } from './index';
+import { PermissionSelect } from '../lib/PermissionPicker';
 
 const TYPES: { id: string; label: string; icon: string; hint: string }[] = [
   { id: 'table', label: 'Table', icon: 'table', hint: 'List, search, detail and edit screens of a data model table' },
@@ -148,8 +149,7 @@ function ScreenEditor({ s, all, update, remove, readOnly, lists, isHome, setHome
         <Field label="Id" hint={idError || 'Used in links: #/APP/' + id}><Input value={id} disabled={readOnly} onValue={setId} onBlur={() => { if (!idError && id !== s.id) update({ id }); }} /></Field>
         <Field label="Icon"><Select value={s.icon || ''} onValue={(v) => update({ icon: v })} disabled={readOnly} options={ICONS} placeholder="(default)" /></Field>
         <Field label="Permission" hint={s.permission ? 'Only users with ' + s.permission + ' see this screen and get its rights' : 'Everyone with the application\'s access role'}>
-          <Input list="app-perms" value={s.permission || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => update({ permission: v.trim() || undefined })} />
-          <datalist id="app-perms">{lists.permissions.map((p) => <option key={p.code} value={p.code}>{(p.packageName ? '[' + p.packageName + '] ' : '') + p.description}</option>)}</datalist>
+          <PermissionSelect value={s.permission || ''} disabled={readOnly} onValue={(v) => update({ permission: v || undefined })} />
         </Field>
         {s.type === 'table' ? <>
           <Field label="Table"><Select value={s.table || ''} onValue={(v) => update({ table: v, columns: undefined, orderBy: undefined, board: undefined, calendar: undefined })} disabled={readOnly} options={lists.tables} placeholder="Choose a table" /></Field>
@@ -280,7 +280,7 @@ function SelfServiceSection({ c, set, readOnly }: TabProps) {
       {s.enabled ? (
         <div className="form-grid">
           <Field label="Sharing"><label className="check"><Toggle value={!!s.share} disabled={readOnly} onValue={(v) => setS({ share: v })} /> users may share their views with the application's other users</label></Field>
-          <Field label="Permission" hint={s.permission ? 'Only users with ' + s.permission + ' make views' : 'Everyone who may open the application'}><Input value={s.permission || ''} placeholder="(none)" disabled={readOnly} onValue={(v) => setS({ permission: v.trim() || undefined })} /></Field>
+          <Field label="Permission" hint={s.permission ? 'Only users with ' + s.permission + ' make views' : 'Everyone who may open the application'}><PermissionSelect value={s.permission || ''} disabled={readOnly} onValue={(v) => setS({ permission: v || undefined })} /></Field>
         </div>
       ) : null}
     </section>

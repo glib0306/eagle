@@ -243,8 +243,10 @@ function ModelDialog({ model, plugins, onClose, onSaved }: { model?: Model; plug
         <Field label="Held-out share" hint="Rows kept aside to measure quality (0-0.5)"><Input value={testShare} onValue={setTestShare} /></Field>
         <Field label="Row limit" hint="Most rows to learn from (blank: 50000)"><Input value={limit} onValue={setLimit} /></Field>
         <Field label="Description"><Input value={description} onValue={setDescription} /></Field>
-        <Field label="Filters (which rows to learn from)" wide hint='e.g. [{"column": "line", "value": "L1"}]'><JsonBox value={filters} onValue={setFilters} rows={3} /></Field>
-        <Field label="Parameters" wide hint={algorithm === 'linear' ? '{"lambda": 0.001}' : algorithm === 'logistic' ? '{"iterations": 50, "threshold": 0.5}' : algorithm === 'tree' || algorithm === 'regtree' ? '{"maxDepth": 5, "minLeaf": 5, "bins": 32}' : algorithm === 'zscore' ? '{"threshold": 3}' : 'Passed to the plugin'}><JsonBox value={params} onValue={setParams} rows={3} /></Field>
+        <Field label="Filters (which rows to learn from)" wide hint="Only rows that match every line are used"><ModelFilters value={Array.isArray(filters) ? filters : []} columns={columns.map((c) => c.name)} onValue={setFilters} /></Field>
+        {ALG_PARAMS[algorithm] ? <div className="field wide"><span>Settings</span>
+          <div className="model-params">{ALG_PARAMS[algorithm].map((x) => <label key={x.key} title={x.hint}>{x.label} <input type="number" step="any" value={params[x.key] === undefined ? '' : String(params[x.key])} placeholder={String(x.def)} onChange={(e) => { const n = Object.assign({}, params); if (e.target.value === '') delete n[x.key]; else n[x.key] = Number(e.target.value); setParams(n); }} /></label>)}</div>
+        </div> : <Field label="Parameters" wide hint="Passed to the plugin"><JsonBox value={params} onValue={setParams} rows={3} /></Field>}
       </div>
     </Modal>
   );
@@ -306,4 +308,31 @@ function toBase64(f: File): Promise<string> {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(f);
   });
+}
+
+// The built-in algorithms' settings; blank keeps the default.
+const ALG_PARAMS: Record<string, { key: string; label: string; def: number; hint: string }[]> = {
+  linear: [{ key: 'lambda', label: 'Smoothing', def: 0.001, hint: 'Keeps the weights small (lambda)' }],
+  logistic: [{ key: 'lambda', label: 'Smoothing', def: 0.01, hint: 'Keeps the weights small (lambda)' }, { key: 'iterations', label: 'Learning rounds', def: 50, hint: '1-200' }, { key: 'threshold', label: 'Yes above', def: 0.5, hint: 'Probability from which the answer is yes' }],
+  tree: [{ key: 'maxDepth', label: 'Most questions deep', def: 5, hint: '1-12' }, { key: 'minLeaf', label: 'Fewest rows per answer', def: 5, hint: 'Rows in a leaf' }, { key: 'bins', label: 'Value steps', def: 32, hint: '2-256' }],
+  regtree: [{ key: 'maxDepth', label: 'Most questions deep', def: 5, hint: '1-12' }, { key: 'minLeaf', label: 'Fewest rows per answer', def: 5, hint: 'Rows in a leaf' }, { key: 'bins', label: 'Value steps', def: 32, hint: '2-256' }],
+  zscore: [{ key: 'threshold', label: 'Unusual from (standard deviations)', def: 3, hint: 'How far from normal a value must be' }],
+};
+
+const FILTER_OPS = [{ value: 'eq', label: 'is' }, { value: 'ne', label: 'is not' }, { value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'lt', label: '<' }, { value: 'lte', label: '≤' }, { value: 'like', label: 'contains' }, { value: 'in', label: 'one of' }, { value: 'null', label: 'is empty' }, { value: 'notnull', label: 'is not empty' }];
+
+// Filter lines: column, comparison, value.
+function ModelFilters({ value, columns, onValue }: { value: any[]; columns: string[]; onValue(v: any[]): void }) {
+  const set = (i: number, p: any) => onValue(value.map((x, j) => (j === i ? Object.assign({}, x, p) : x)));
+  return (
+    <div className="model-filters">
+      {value.map((f, i) => <div key={i} className="row gap">
+        <Select value={f.column || ''} onValue={(v) => set(i, { column: v })} placeholder="(column)" options={columns} />
+        <Select value={f.op || 'eq'} onValue={(v) => set(i, { op: v, value: v === 'null' || v === 'notnull' ? undefined : v === 'like' ? (f.value ? '%' + String(f.value).replace(/^%|%$/g, '') + '%' : '') : f.op === 'like' ? String(f.value || '').replace(/^%|%$/g, '') : f.value })} options={FILTER_OPS} />
+        {f.op === 'null' || f.op === 'notnull' ? <span className="grow" /> : <Input value={Array.isArray(f.value) ? f.value.join(', ') : f.value === undefined ? '' : f.op === 'like' ? String(f.value).replace(/^%|%$/g, '') : String(f.value)} placeholder={f.op === 'in' ? 'a, b, c' : 'value'} onValue={(x) => set(i, { value: f.op === 'in' ? x.split(',').map((s) => s.trim()).filter(Boolean) : f.op === 'like' && x ? '%' + x + '%' : x })} />}
+        <Btn small icon="x" title="Remove" onClick={() => onValue(value.filter((_, j) => j !== i))} />
+      </div>)}
+      <Btn small icon="plus" disabled={!columns.length} onClick={() => onValue(value.concat([{ column: columns[0], op: 'eq', value: '' }]))}>Add filter</Btn>
+    </div>
+  );
 }

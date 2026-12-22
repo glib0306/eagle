@@ -4,12 +4,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { bridge, get, post, Activity, runAndWait, errorText } from '../api';
 import { useWs, useLoad } from '../store';
-import { Btn, Field, Input, Select, Toggle, Tabs, Empty, KvEditor, uid, PropSection, PropRow, useToolbox } from '../ui';
+import { Btn, Field, Input, Select, Toggle, Tabs, Empty, uid, PropSection, PropRow, useToolbox } from '../ui';
 import { Icon, ICON_NAMES } from '@shared/icons';
 import * as expr from '@expression';
 import { copyText } from '@shared/clipboard';
 import { DesignerProps } from './index';
 import { useExpert } from '../lib/expert';
+import ExprBuilder, { TemplateBuilder, MapBuilder, ExprField } from '../lib/ExprBuilder';
 import { Control, ISO_KPIS, KPI_INPUT_LABEL, kpiSourceInputs, INPUT_TYPES, CONTAINER_TYPES, THEMES, FONTS, ControlView, InterfaceRuntime, InterfaceSource, ctlStyle, pageStyle, themeOf, flowLayout, FlowView, expandControls } from '@shared/interface';
 
 // Controls, their look and their live behaviour are shared with the Eagle App Runtime (shared/web/interface.tsx).
@@ -463,7 +464,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
         <Field label="On load: run activity" hint="Runs when the page opens; the result is stored in a variable"><Select value={(content.onLoad || {}).activity || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => set({ onLoad: v ? Object.assign({}, content.onLoad, { activity: v }) : undefined })} options={actOptions} /></Field>
         {content.onLoad && content.onLoad.activity ? <Field label="Store result in"><Input value={content.onLoad.resultTo || ''} placeholder="data" disabled={readOnly} onValue={(v) => set({ onLoad: Object.assign({}, content.onLoad, { resultTo: v }) })} /></Field> : null}
       </PropSection>
-      {selC && selC.type === 'button' ? <PropSection title={'Click: ' + (selC.label || selC.id)}><ControlProps c={selC} upd={upd} readOnly={readOnly} tables={[]} activities={activities.data ? activities.data.items : []} kind={res.kind} only="events" /></PropSection> : null}
+      {selC && selC.type === 'button' ? <PropSection title={'Click: ' + (selC.label || selC.id)}><ControlProps c={selC} upd={upd} readOnly={readOnly} tables={[]} activities={activities.data ? activities.data.items : []} kind={res.kind} only="events" controls={controls} /></PropSection> : null}
       <PropSection title="All events" count={events.length}>{events.map((e, i) => <div key={i} className="list-row"><b>{e.event}</b><span className="dim ellipsis">{e.source}</span><span className="grow" /><small className="dim">{e.action}</small></div>)}{!events.length ? <div className="dim small">No events yet.</div> : null}</PropSection>
     </>
   );
@@ -576,7 +577,7 @@ export default function InterfaceDesigner({ res, content, setContent, active, re
                 <div className="props-title"><Icon name={ctInfo(selC.type).icon} size={18} className="c-blue" /><b>{ctInfo(selC.type).label}: {ctlName(selC)}</b><span className="grow" />
                   {!readOnly ? <><button className="x" title="Duplicate (Ctrl+D)" onClick={duplicate}><Icon name="copy" size={14} /></button><button className="x" title="Delete (Del)" onClick={remove}><Icon name="trash" size={14} /></button></> : null}</div>
                 <PropSection title="Component">
-                  <ControlProps c={selC} upd={upd} readOnly={readOnly} tables={(tables.data ? tables.data.items : []).map((t) => t.name)} activities={activities.data ? activities.data.items : []} kind={res.kind} comps={compItems} />
+                  <ControlProps c={selC} upd={upd} readOnly={readOnly} tables={(tables.data ? tables.data.items : []).map((t) => t.name)} activities={activities.data ? activities.data.items : []} kind={res.kind} comps={compItems} controls={controls} />
                 </PropSection>
                 <PropSection title="Layout">
                   <div className="form-grid">
@@ -712,8 +713,15 @@ export function generateTsx(res: { code: string; name: string; kind: string }, c
   return lines.join('\n') + '\n';
 }
 
-function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tables: string[]; activities: Activity[]; kind: string; only?: 'events'; comps?: { code: string; name: string; content: any }[] }) {
+function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps, controls }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tables: string[]; activities: Activity[]; kind: string; only?: 'events'; comps?: { code: string; name: string; content: any }[]; controls?: Control[] }) {
   const isInput = INPUT_TYPES.indexOf(c.type) >= 0;
+  const rowTables = (controls || []).filter((x) => x.type === 'table' && x.bind && x.table).map((x) => x.table as string).filter((t, i, a) => a.indexOf(t) === i);
+  const rowCols = useLoad(() => Promise.all(rowTables.map((t) => get<{ columns: { name: string }[] }>('/data/tables/' + encodeURIComponent(t)).then((d) => [t, d.columns.map((x) => x.name)] as [string, string[]]).catch(() => [t, []] as [string, string[]])))
+    .then((l) => l.reduce((o: Record<string, string[]>, [t, cs]) => { o[t] = cs; return o; }, {})), [rowTables.join(',')]);
+  const vars = pageVars(controls || [], activities, rowCols.data || {});
+  const tcols = useLoad(() => (c.table ? get<{ columns: { name: string }[] }>('/data/tables/' + encodeURIComponent(c.table)) : Promise.resolve({ columns: [] as { name: string }[] })), [c.table]);
+  const columns = tcols.data ? tcols.data.columns.map((x) => x.name) : [];
+  const colSel = (value: string | undefined, onValue: (v: string) => void, placeholder?: string) => <ColumnSelect value={value} columns={columns} disabled={readOnly} placeholder={placeholder} onValue={onValue} />;
   const tableSel = <Select value={c.table || ''} disabled={readOnly} placeholder="(choose table)" onValue={(v) => upd({ table: v })} options={tables} />;
   const actSel = <Select value={c.activity || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => upd({ activity: v })} options={activities.map((a) => ({ value: a.code, label: a.code + ' · ' + a.name }))} />;
   const buttonProps = c.type === 'button' ? (
@@ -721,8 +729,8 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
       <Field label="Action"><Select value={c.action || 'activity'} disabled={readOnly} onValue={(v) => upd({ action: v as any })} options={[...(kind === 'form' ? [{ value: 'submit', label: 'Submit form' }] : []), { value: 'activity', label: 'Run a Business Activity' }, { value: 'refresh', label: 'Refresh data' }, { value: 'clear', label: 'Clear fields' }]} /></Field>
       {c.action === 'activity' ? <><Field label="Business Activity">{actSel}</Field>
         <Field label="Store result in variable"><Input value={c.resultTo || ''} disabled={readOnly} onValue={(v) => upd({ resultTo: v })} placeholder="result" /></Field>
-        <h4>Input mapping</h4><p className="dim small">Activity input ← variable. Empty: all variables are sent.</p>
-        <KvEditor value={c.mapping || {}} readOnly={readOnly} keyLabel="Input" valueLabel="Variable" onValue={(v) => upd({ mapping: v })} /></> : null}
+        <h4>Input mapping</h4><p className="dim small">Which variable fills each input of the activity. None chosen: all variables are sent.</p>
+        <InputMapping activity={activities.find((a) => a.code === c.activity)} value={c.mapping || {}} vars={vars} disabled={readOnly} onValue={(v) => upd({ mapping: v })} /></> : null}
     </>
   ) : null;
   if (only === 'events') return buttonProps;
@@ -734,13 +742,13 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
         <Field label="Component"><Select value={c.component || ''} disabled={readOnly} placeholder="(choose a component)" onValue={(v) => { const d = list.find((x) => x.code === v); upd(Object.assign({ component: v, label: d ? d.name : c.label }, d && d.content ? { w: d.content.width || c.w, h: d.content.height || c.h } : {})); }} options={list.map((x) => ({ value: x.code, label: x.code + ' · ' + x.name }))} /></Field>
         <Field label="Variable prefix" hint="Empty: its variables keep their names. With a prefix such as billing, its field name becomes billing.name, so the same component can be placed twice."><Input value={c.bind || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ bind: v || undefined })} /></Field>
         {!list.length ? <p className="dim small">No components yet: create one with Business Interface › New › Component.</p> : <p className="dim small">Changes to the component show on every form and page that uses it.</p>}
-        <Field label="Visible when" hint="An expression over the variables, e.g. status == 'open'"><Input value={c.visibleIf || ''} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v || undefined })} /></Field>
+        <Field label="Visible when" hint="Empty: always"><ExprBuilder kind="condition" value={c.visibleIf || ''} fields={vars} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v || undefined })} /></Field>
       </>
     );
   }
   return (
     <>
-      {c.type === 'hero' || c.type === 'badge' ? <Field label={c.type === 'hero' ? 'Title' : 'Text'} hint="{{variable}} shows a value"><Input value={c.text || ''} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
+      {c.type === 'hero' || c.type === 'badge' ? <Field label={c.type === 'hero' ? 'Title' : 'Text'} hint="+ value shows a variable in the text"><TemplateBuilder value={c.text || ''} fields={vars} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
       {c.type === 'hero' || c.type === 'card' ? <Field label={c.type === 'hero' ? 'Subtitle' : 'Description'}><Input value={c.sub || ''} disabled={readOnly} onValue={(v) => upd({ sub: v || undefined })} /></Field> : null}
       {c.type === 'hero' || c.type === 'icon' ? <Field label={c.type === 'hero' ? 'Title size' : 'Icon size'}><Input type="number" value={c.size || (c.type === 'hero' ? 30 : '')} placeholder="fit" disabled={readOnly} onValue={(v) => upd({ size: Number(v) || undefined })} /></Field> : null}
       {['card', 'hero', 'icon', 'badge', 'button'].indexOf(c.type) >= 0 ? <Field label="Icon"><IconPicker value={c.icon} disabled={readOnly} onValue={(v) => upd({ icon: v || undefined })} /></Field> : null}
@@ -748,7 +756,7 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
       {CONTAINER_TYPES.indexOf(c.type) >= 0 ? <p className="dim small">Controls drawn inside this {c.type === 'box' ? 'group box' : c.type} belong to it: they move with it and stay inside it when the page reflows.</p> : null}
       {c.type === 'image' ? <Field label="Image source" hint="A path served with the page or a data: URL (no internet at runtime)"><Input value={c.text || ''} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
       {c.type === 'progress' ? <Field label="Value variable (0-100)"><Input value={c.bind || ''} disabled={readOnly} onValue={(v) => upd({ bind: v.replace(/[^A-Za-z0-9_.]/g, '') })} /></Field> : null}
-      {c.type === 'heading' || c.type === 'label' ? <Field label="Text" hint="{{variable}} shows a value, e.g. Total: {{result.total}}"><Input value={c.text || ''} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
+      {c.type === 'heading' || c.type === 'label' ? <Field label="Text" hint="+ value shows a variable in the text, e.g. Total: and then the total"><TemplateBuilder value={c.text || ''} fields={vars} disabled={readOnly} onValue={(v) => upd({ text: v })} /></Field> : null}
       {c.type === 'heading' || c.type === 'label' ? <Field label="Font size"><Input type="number" value={c.size || (c.type === 'heading' ? 22 : 14)} disabled={readOnly} onValue={(v) => upd({ size: Number(v) || 14 })} /></Field> : null}
       {['heading', 'label', 'divider', 'hero', 'icon', 'badge'].indexOf(c.type) < 0 ? <Field label={c.type === 'card' ? 'Title' : 'Label'}><Input value={c.label || ''} disabled={readOnly} onValue={(v) => upd({ label: v })} /></Field> : null}
       {isInput ? (
@@ -756,9 +764,9 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
           <Field label="Variable (bind)" hint="Name of the value sent to activities"><Input value={c.bind || ''} disabled={readOnly} onValue={(v) => upd({ bind: v.replace(/[^A-Za-z0-9_.]/g, '') })} /></Field>
           {c.type !== 'checkbox' && c.type !== 'switch' && c.type !== 'radio' ? <Field label="Placeholder"><Input value={c.placeholder || ''} disabled={readOnly} onValue={(v) => upd({ placeholder: v })} /></Field> : null}
           <Field label="Default value"><Input value={c.default || ''} disabled={readOnly} onValue={(v) => upd({ default: v })} /></Field>
-          {c.type === 'tabs' ? <Field label="Tabs" hint="Comma separated; the chosen one is kept in the variable — show other controls with Show when, e.g. tab == 'Details'"><Input value={c.options || ''} disabled={readOnly} placeholder="General, Details, History" onValue={(v) => upd({ options: v })} /></Field> : null}
-          {c.type === 'upload' ? <Field label="File types" hint="e.g. image/* or .pdf,.docx; empty: any file (at most 5 MB)"><Input value={c.accept || ''} disabled={readOnly} onValue={(v) => upd({ accept: v || undefined })} /></Field> : null}
-          {c.type === 'select' || c.type === 'radio' ? <Field label="Options" hint="Comma separated, or table:column to load from business data"><Input value={c.options || ''} disabled={readOnly} onValue={(v) => upd({ options: v })} /></Field> : null}
+          {c.type === 'tabs' ? <Field label="Tabs" hint="Tab names separated by commas. The chosen tab is kept in the variable; show a control on one tab with its Show when."><Input value={c.options || ''} disabled={readOnly} placeholder="General, Details, History" onValue={(v) => upd({ options: v })} /></Field> : null}
+          {c.type === 'upload' ? <Field label="File types" hint="At most 5 MB"><Select value={c.accept || ''} disabled={readOnly} onValue={(v) => upd({ accept: v || undefined })} options={FILE_TYPES.concat(c.accept && !FILE_TYPES.some((f) => f.value === c.accept) ? [{ value: c.accept, label: c.accept }] : [])} /></Field> : null}
+          {c.type === 'select' || c.type === 'radio' ? <Field label="Options"><OptionsPicker value={c.options || ''} tables={tables} disabled={readOnly} onValue={(v) => upd({ options: v })} /></Field> : null}
           <div className="row gap"><label className="check"><Toggle value={!!c.required} disabled={readOnly} onValue={(v) => upd({ required: v })} />Mandatory</label><label className="check"><Toggle value={!!c.readOnly} disabled={readOnly} onValue={(v) => upd({ readOnly: v })} />Read-only</label></div>
         </>
       ) : null}
@@ -766,8 +774,8 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
       {c.type === 'table' ? (
         <>
           <Field label="Data source"><Select value={c.source || 'table'} disabled={readOnly} onValue={(v) => upd({ source: v as any })} options={[{ value: 'table', label: 'Business data table' }, { value: 'variable', label: 'Variable (e.g. activity result)' }]} /></Field>
-          {c.source === 'variable' ? <Field label="Variable" hint="A list, or an object with items, e.g. result.items"><Input value={c.variable || ''} disabled={readOnly} onValue={(v) => upd({ variable: v })} /></Field> : <Field label="Table">{tableSel}</Field>}
-          <Field label="Columns" hint="Comma separated; empty = all"><Input value={c.columns || ''} disabled={readOnly} onValue={(v) => upd({ columns: v })} /></Field>
+          {c.source === 'variable' ? <Field label="Variable" hint="A list of rows, for example the result of an activity"><Select value={c.variable || ''} disabled={readOnly} placeholder="(choose)" onValue={(v) => upd({ variable: v })} options={listVars(vars, c.variable)} /></Field> : <Field label="Table">{tableSel}</Field>}
+          <Field label="Columns" hint="None chosen: all columns">{columns.length ? <ColumnList value={c.columns || ''} columns={columns} disabled={readOnly} chips={false} onValue={(v) => upd({ columns: v })} /> : <Input value={c.columns || ''} disabled={readOnly} placeholder="(all)" onValue={(v) => upd({ columns: v })} />}</Field>
           {cols.length ? <div className="col-editor"><div className="dim small">Column headers</div>{cols.map((k, i) => (
             <div key={k} className="row gap"><span className="mono grow">{k}</span><input value={(c.headers || {})[k] || ''} placeholder={k} disabled={readOnly} onChange={(e) => upd({ headers: Object.assign({}, c.headers, { [k]: e.target.value }) })} />
               <button className="x" title="Move up" disabled={readOnly || !i} onClick={() => { const n = cols.slice(); n.splice(i - 1, 0, n.splice(i, 1)[0]); upd({ columns: n.join(', ') }); }}><Icon name="chevronLeft" size={12} style={{ transform: 'rotate(90deg)' }} /></button>
@@ -775,31 +783,31 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
           <Field label="Rows per page"><Input type="number" value={c.pageSize || 10} disabled={readOnly} onValue={(v) => upd({ pageSize: Math.max(1, Number(v) || 10) })} /></Field>
           <Field label="Selected row → variable"><Input value={c.bind || ''} disabled={readOnly} onValue={(v) => upd({ bind: v })} placeholder="selected" /></Field>
           {c.source !== 'variable' ? <div className="form-grid">
-            <Field label="Search variable" hint="The variable of a Search control"><Input value={c.searchVar || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ searchVar: v.replace(/[^A-Za-z0-9_.]/g, '') || undefined })} /></Field>
-            <Field label="Search in columns" hint="Comma separated; empty: the shown columns"><Input value={c.searchFields || ''} disabled={readOnly} onValue={(v) => upd({ searchFields: v || undefined })} /></Field>
+            <Field label="Search variable" hint="The Search control that narrows this table"><Select value={c.searchVar || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ searchVar: v || undefined })} options={(controls || []).filter((x) => x.type === 'search' && x.bind).map((x) => ({ value: x.bind as string, label: (x.label || x.bind) + ' (' + x.bind + ')' }))} /></Field>
+            <Field label="Search in columns" hint="None chosen: the shown columns"><ColumnList value={c.searchFields || ''} columns={columns} disabled={readOnly} onValue={(v) => upd({ searchFields: v || undefined })} /></Field>
           </div> : null}
         </>
       ) : null}
       <h4>Behaviour</h4>
-      <Field label="Show when" hint="A condition over the variables, e.g. tab == 'Details' or amount > 1000; empty: always">
-        <Input value={c.visibleIf || ''} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v.trim() ? v : undefined })} />
+      <Field label="Show when" hint="Empty: always">
+        <ExprBuilder kind="condition" value={c.visibleIf || ''} fields={vars} disabled={readOnly} placeholder="(always)" onValue={(v) => upd({ visibleIf: v.trim() ? v : undefined })} />
       </Field>
       {c.visibleIf && expr.validate(c.visibleIf) ? <div className="c-red small">{expr.validate(c.visibleIf)}</div> : null}
       {isInput && c.type !== 'search' ? <>
-        <div className="dim small">When the value changes: set variables (from expressions; value is the new value) and / or run an activity</div>
-        <KvEditor value={(c.change && c.change.assign) || {}} readOnly={readOnly} keyLabel="Variable" valueLabel="Expression" onValue={(v) => upd({ change: Object.keys(v).length || (c.change && c.change.activity) ? Object.assign({}, c.change, { assign: Object.keys(v).length ? v : undefined }) : undefined })} />
+        <div className="dim small">When the value changes: set variables and / or run an activity</div>
+        <MapBuilder value={(c.change && c.change.assign) || {}} fields={[{ path: 'value', label: 'the new value', type: 'any' } as ExprField].concat(vars)} targets={vars.filter((x) => x.path.indexOf('.') < 0).map((x) => x.path)} disabled={readOnly} addLabel="set a variable" onValue={(v) => upd({ change: v || (c.change && c.change.activity) ? Object.assign({}, c.change, { assign: v }) : undefined })} />
         <Field label="Run activity on change"><Select value={(c.change && c.change.activity) || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ change: v || (c.change && c.change.assign) ? Object.assign({}, c.change, { activity: v || undefined }) : undefined })} options={activities.map((a) => ({ value: a.code, label: a.code + ' · ' + a.name }))} /></Field>
         {c.change && c.change.activity ? <Field label="Store its result in"><Input value={c.change.resultTo || ''} placeholder="result" disabled={readOnly} onValue={(v) => upd({ change: Object.assign({}, c.change, { resultTo: v || undefined }) })} /></Field> : null}
       </> : null}
-      {c.type === 'isokpi' ? <IsoKpiProps c={c} upd={upd} readOnly={readOnly} tableSel={tableSel} /> : null}
+      {c.type === 'isokpi' ? <IsoKpiProps c={c} upd={upd} readOnly={readOnly} tableSel={tableSel} colSel={colSel} /> : null}
       {c.type === 'chart' || c.type === 'kpi' ? (
         <>
           <Field label="Table">{tableSel}</Field>
           {c.type === 'chart' ? <Field label="Chart type"><Select value={c.chart || 'bar'} disabled={readOnly} onValue={(v) => upd({ chart: v as any })} options={['bar', 'line', 'pie']} /></Field> : null}
-          {c.type === 'chart' ? <Field label="Category (group by)"><Input value={c.xField || ''} disabled={readOnly} onValue={(v) => upd({ xField: v })} /></Field> : null}
+          {c.type === 'chart' ? <Field label="Category (group by)">{colSel(c.xField, (v) => upd({ xField: v }))}</Field> : null}
           <Field label="Aggregate"><Select value={c.agg || 'sum'} disabled={readOnly} onValue={(v) => upd({ agg: v })} options={['count', 'sum', 'avg', 'min', 'max']} /></Field>
-          {c.agg !== 'count' ? <Field label="Value column"><Input value={c.yField || ''} disabled={readOnly} onValue={(v) => upd({ yField: v })} /></Field> : null}
-          <div className="form-grid"><Field label="Filter column"><Input value={c.filterField || ''} disabled={readOnly} onValue={(v) => upd({ filterField: v })} /></Field><Field label="equals"><Input value={c.filterValue || ''} disabled={readOnly} onValue={(v) => upd({ filterValue: v })} /></Field></div>
+          {c.agg !== 'count' ? <Field label="Value column">{colSel(c.yField, (v) => upd({ yField: v }))}</Field> : null}
+          <div className="form-grid"><Field label="Filter column">{colSel(c.filterField, (v) => upd({ filterField: v }), '(no filter)')}</Field><Field label="equals"><Input value={c.filterValue || ''} disabled={readOnly} onValue={(v) => upd({ filterValue: v })} /></Field></div>
           {c.type === 'kpi' ? <Field label="Number format"><Select value={c.format || 'number'} disabled={readOnly} onValue={(v) => upd({ format: v })} options={['number', 'currency', 'percent']} /></Field> : null}
           <Field label="Color"><input type="color" value={c.color || '#2f8cff'} disabled={readOnly} onChange={(e) => upd({ color: e.target.value })} /></Field>
         </>
@@ -811,7 +819,7 @@ function ControlProps({ c, upd, readOnly, tables, activities, kind, only, comps 
 // ISO 22400 KPI control: the indicator, where each of its inputs comes from (an aggregate of a column of the table, or a
 // fixed number), an optional filter and the target; the value turns green or red against the target.
 const KPI_AGG = [{ value: 'sum', label: 'Sum of' }, { value: 'avg', label: 'Average of' }, { value: 'min', label: 'Smallest' }, { value: 'max', label: 'Largest' }, { value: 'count', label: 'Number of rows' }, { value: 'value', label: 'Fixed value' }];
-function IsoKpiProps({ c, upd, readOnly, tableSel }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tableSel: React.ReactNode }) {
+function IsoKpiProps({ c, upd, readOnly, tableSel, colSel }: { c: Control; upd(p: Partial<Control>): void; readOnly: boolean; tableSel: React.ReactNode; colSel(value: string | undefined, onValue: (v: string) => void, placeholder?: string): React.ReactNode }) {
   const k = ISO_KPIS.find((x) => x.id === c.kpi) || null;
   const map = c.mapping || {};
   const setIn = (i: string, v: string) => upd({ mapping: Object.assign({}, map, { [i]: v }) });
@@ -827,12 +835,12 @@ function IsoKpiProps({ c, upd, readOnly, tableSel }: { c: Control; upd(p: Partia
             <div className="small">{KPI_INPUT_LABEL[i] || i} <span className="mono dim">{i}</span></div>
             <div className="row gap">
               <Select value={cur[1]} disabled={readOnly} onValue={(v) => setIn(i, v + ':' + (v === 'count' ? '*' : v === 'value' ? '' : cur[2] === '*' ? '' : cur[2]))} options={KPI_AGG} />
-              {cur[1] === 'count' ? null : <Input value={cur[2] || ''} disabled={readOnly} placeholder={cur[1] === 'value' ? 'number' : 'column'} onValue={(v) => setIn(i, cur[1] + ':' + v)} />}
+              {cur[1] === 'count' ? null : cur[1] === 'value' ? <Input type="number" value={cur[2] || ''} disabled={readOnly} placeholder="number" onValue={(v) => setIn(i, cur[1] + ':' + v)} /> : colSel(cur[2] || undefined, (v) => setIn(i, cur[1] + ':' + v), '(column)')}
             </div>
           </div>
         );
       }) : null}
-      <div className="form-grid"><Field label="Filter column"><Input value={c.filterField || ''} disabled={readOnly} onValue={(v) => upd({ filterField: v })} /></Field><Field label="equals"><Input value={c.filterValue || ''} disabled={readOnly} onValue={(v) => upd({ filterValue: v })} /></Field></div>
+      <div className="form-grid"><Field label="Filter column">{colSel(c.filterField, (v) => upd({ filterField: v || undefined }), '(no filter)')}</Field><Field label="equals"><Input value={c.filterValue || ''} disabled={readOnly} onValue={(v) => upd({ filterValue: v })} /></Field></div>
       <Field label={'Target' + (k && k.unit === '%' ? ' (%)' : '')} hint="Green when met, red when not"><Input type="number" value={c.target === undefined || c.target === null ? '' : c.target} disabled={readOnly} onValue={(v) => upd({ target: v === '' ? undefined : Number(v) })} /></Field>
       <Field label="Color"><input type="color" value={c.color || '#2f8cff'} disabled={readOnly} onChange={(e) => upd({ color: e.target.value })} /></Field>
     </>
@@ -845,3 +853,95 @@ const SERVER_SOURCE: InterfaceSource = {
   rows: (table, o) => get<any>('/data/tables/' + encodeURIComponent(table) + '/rows?limit=' + o.limit + '&offset=' + o.offset + (o.filters ? '&filters=' + encodeURIComponent(JSON.stringify(o.filters)) : '')),
   run: (code, input) => runAndWait('activity', code, input)
 };
+
+// ---- No-code pickers for control properties
+
+// The page's variables: the bound controls, and the results of the activities its buttons and changes run.
+function pageVars(controls: Control[], activities: Activity[], rowCols?: Record<string, string[]>): ExprField[] {
+  const out: ExprField[] = [];
+  const add = (f: ExprField) => { if (f.path && !out.some((x) => x.path === f.path)) out.push(f); };
+  controls.forEach((x) => {
+    if (x.bind && (INPUT_TYPES.indexOf(x.type) >= 0 || x.type === 'table')) add({ path: x.bind, label: (x.label || x.bind) + (x.type === 'table' ? ' (selected row)' : ''), type: x.type === 'number' ? 'number' : x.type === 'date' ? 'date' : x.type === 'checkbox' || x.type === 'switch' ? 'bool' : 'any' });
+  });
+  // Each column of the row chosen in a table: "priority of Requests (selected row)".
+  controls.forEach((x) => {
+    if (x.type !== 'table' || !x.bind || !x.table || !rowCols) return;
+    (rowCols[x.table] || []).forEach((col) => add({ path: x.bind + '.' + col, label: col + ' of ' + (x.label || x.bind) + ' (selected row)', type: 'any' }));
+  });
+  controls.forEach((x) => {
+    const act = x.type === 'button' && x.action === 'activity' ? x.activity : x.change && x.change.activity;
+    if (!act) return;
+    const to = (x.type === 'button' ? x.resultTo : x.change && x.change.resultTo) || 'result';
+    const a = activities.find((y) => y.code === act);
+    add({ path: to, label: 'result of ' + act, type: 'any' });
+    (a && a.outputArgs ? a.outputArgs : []).forEach((o) => add({ path: to + '.' + o.name, label: o.name + ' (result of ' + act + ')', type: o.type === 'number' || o.type === 'integer' ? 'number' : 'any' }));
+  });
+  return out;
+}
+
+function listVars(vars: ExprField[], current?: string) {
+  const o: { value: string; label: string }[] = [];
+  vars.filter((v) => v.path.indexOf('.') < 0 && /result/.test(v.label || '')).forEach((v) => { o.push({ value: v.path + '.items', label: 'the rows of ' + v.label }); o.push({ value: v.path, label: v.label as string }); });
+  vars.filter((v) => !o.some((x) => x.value === v.path)).forEach((v) => o.push({ value: v.path, label: v.label || v.path }));
+  if (current && !o.some((x) => x.value === current)) o.unshift({ value: current, label: current });
+  return o;
+}
+
+const FILE_TYPES = [{ value: '', label: 'Any file' }, { value: 'image/*', label: 'Pictures' }, { value: '.pdf', label: 'PDF documents' }, { value: '.pdf,.docx,.xlsx', label: 'PDF, Word and Excel files' }];
+
+function ColumnSelect({ value, columns, onValue, disabled, placeholder }: { value?: string; columns: string[]; onValue(v: string): void; disabled?: boolean; placeholder?: string }) {
+  const list = value && columns.indexOf(value) < 0 ? [value].concat(columns) : columns;
+  return <Select value={value || ''} disabled={disabled || !list.length} placeholder={list.length ? placeholder || '(choose a column)' : '(choose a table first)'} onValue={onValue} options={list} />;
+}
+
+function ColumnList({ value, columns, onValue, disabled, chips = true }: { value: string; columns: string[]; onValue(v: string): void; disabled?: boolean; chips?: boolean }) {
+  const list = String(value || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return (
+    <span className="xb-tpl">
+      {chips ? list.map((k) => <span key={k} className="xb-chip">{k}{!disabled ? <button className="x" title="Remove" onClick={() => onValue(list.filter((x) => x !== k).join(', '))}><Icon name="x" size={10} /></button> : null}</span>) : null}
+      {!list.length ? <span className="dim small">(all)</span> : null}
+      {!disabled ? <select className="xb-in xb-add" value="" onChange={(e) => { if (e.target.value) onValue(list.concat([e.target.value]).join(', ')); }}><option value="">+ column</option>{columns.filter((k) => list.indexOf(k) < 0).map((k) => <option key={k} value={k}>{k}</option>)}</select> : null}
+    </span>
+  );
+}
+
+// Options of a drop-down or radio group: choices typed one by one, or the values of a column of business data (table:column).
+function OptionsPicker({ value, tables, onValue, disabled }: { value: string; tables: string[]; onValue(v: string): void; disabled?: boolean }) {
+  const m = /^\s*([A-Za-z_]\w*):([A-Za-z_]\w*)\s*$/.exec(value || '');
+  const [mode, setMode] = useState(m ? 'table' : 'list');
+  const [draft, setDraft] = useState('');
+  const t = m ? m[1] : '';
+  const cols = useLoad(() => (t ? get<{ columns: { name: string }[] }>('/data/tables/' + encodeURIComponent(t)) : Promise.resolve({ columns: [] as { name: string }[] })), [t]);
+  const list = m ? [] : String(value || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const addChoice = () => { const x = draft.replace(/,/g, ' ').trim(); if (x && list.indexOf(x) < 0) onValue(list.concat([x]).join(', ')); setDraft(''); };
+  return (
+    <div className="opt-picker">
+      <Select value={mode} disabled={disabled} onValue={(v) => { setMode(v); onValue(''); }} options={[{ value: 'list', label: 'These choices' }, { value: 'table', label: 'Values from business data' }]} />
+      {mode === 'list' ? (
+        <span className="xb-tpl">
+          {list.map((k) => <span key={k} className="xb-chip">{k}{!disabled ? <button className="x" title="Remove" onClick={() => onValue(list.filter((x) => x !== k).join(', '))}><Icon name="x" size={10} /></button> : null}</span>)}
+          {!disabled ? <input className="xb-in" value={draft} placeholder="a choice, then Enter" size={14} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addChoice(); } }} onBlur={addChoice} /> : null}
+        </span>
+      ) : (
+        <span className="row gap">
+          <Select value={t} disabled={disabled} placeholder="(table)" onValue={(v) => onValue(v ? v + ':' + 'id' : '')} options={tables} />
+          <Select value={m ? m[2] : ''} disabled={disabled || !t} placeholder="(column)" onValue={(v) => onValue(t + ':' + v)} options={cols.data ? cols.data.columns.map((x) => x.name) : []} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+// Each input of the button's activity is filled from a variable of the page.
+function InputMapping({ activity, value, vars, onValue, disabled }: { activity?: Activity; value: Record<string, string>; vars: ExprField[]; onValue(v: Record<string, string>): void; disabled?: boolean }) {
+  const names = Array.from(new Set((activity && activity.inputArgs ? activity.inputArgs.map((a) => a.name) : []).concat(Object.keys(value || {}))));
+  if (!names.length) return <p className="dim small">{activity ? 'The activity declares no inputs.' : 'Choose the activity first.'}</p>;
+  const set = (k: string, v: string) => { const o = Object.assign({}, value); if (v) o[k] = v; else delete o[k]; onValue(o); };
+  return (
+    <div className="input-map">
+      {names.map((k) => <div key={k} className="row gap"><span className="mono grow">{k}</span><span>←</span>
+        <Select value={value[k] || ''} disabled={disabled} placeholder="(not sent)" onValue={(v) => set(k, v)} options={vars.map((x) => ({ value: x.path, label: x.label || x.path })).concat(value[k] && !vars.some((x) => x.path === value[k]) ? [{ value: value[k], label: value[k] }] : [])} />
+      </div>)}
+    </div>
+  );
+}

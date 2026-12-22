@@ -13,7 +13,8 @@ import { DesignerProps } from './index';
 const TYPE_ICON: Record<string, string> = { box: 'cube', cylinder: 'db', sphere: 'target', floor: 'grid', label: 'type' };
 const TYPE_LABEL: Record<string, string> = { box: 'Box', cylinder: 'Cylinder', sphere: 'Sphere', floor: 'Floor', label: 'Label' };
 const AGGS = ['', 'count', 'sum', 'avg', 'min', 'max'];
-const OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'like', 'null', 'notnull'];
+const AGG_LABEL: Record<string, string> = { '': 'the column of one row', count: 'count', sum: 'sum', avg: 'average', min: 'minimum', max: 'maximum' };
+const OPS = [{ value: 'eq', label: '=' }, { value: 'ne', label: '≠' }, { value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'lt', label: '<' }, { value: 'lte', label: '≤' }, { value: 'like', label: 'contains' }, { value: 'null', label: 'is empty' }, { value: 'notnull', label: 'is not empty' }];
 const SWATCHES = ['#7d8fa6', '#5f8fbf', '#2f8cff', '#22a35b', '#e08a1e', '#c9a227', '#d64545', '#8a5cd6', '#d6dbe3', '#3a4556'];
 const DEG = 180 / Math.PI;
 
@@ -164,7 +165,7 @@ function ObjectProps({ o, tables, readOnly, value, onPatch, onDelete, onDuplicat
       <PropSection title="Data binding">
         <Field label="Table"><Select value={(b && b.table) || ''} placeholder="(not bound)" disabled={readOnly} options={tables} onValue={(v) => onPatch({ bind: v ? { table: v, column: '' } : undefined, thresholds: v ? o.thresholds : undefined })} /></Field>
         {b ? <>
-          <Field label="Value" hint="Of one row, or an aggregate over the matching rows"><Select value={b.agg || ''} disabled={readOnly} options={AGGS.map((a) => ({ value: a, label: a || 'the column of one row' }))} onValue={(v) => setBind({ agg: v || undefined, key: v ? undefined : b.key })} /></Field>
+          <Field label="Value" hint="Of one row, or an aggregate over the matching rows"><Select value={b.agg || ''} disabled={readOnly} options={AGGS.map((a) => ({ value: a, label: AGG_LABEL[a] }))} onValue={(v) => setBind({ agg: v || undefined, key: v ? undefined : b.key })} /></Field>
           <Field label="Column"><Select value={b.column} placeholder="(column)" disabled={readOnly} options={cols} onValue={(v) => setBind({ column: v })} /></Field>
           {!b.agg ? (
             <div className="form-grid two">

@@ -97,7 +97,7 @@ function isSimple(definition) {
   return !!nodes && !nodes.some((n) => n && NOT_SIMPLE.indexOf(n.type) >= 0);
 }
 async function checkWorkflow() {
-  const rows = await db.query(`SELECT e.duration_ms AS ms, e.target_id AS wf FROM executions e WHERE e.exec_type = 'workflow' AND e.status = 'completed'
+  const rows = await db.query(`SELECT e.duration_ms AS ms, e.target_id AS wf FROM executions e WHERE e.exec_type = 'workflow' AND e.status = 'completed' AND e.trigger_type <> 'loadtest'
     AND e.duration_ms IS NOT NULL AND e.finished_at > UTC_TIMESTAMP() - INTERVAL 30 DAY ORDER BY e.id DESC LIMIT 2000`);
   const ids = Array.from(new Set(rows.map((r) => r.wf)));
   const simple = new Set();
@@ -139,4 +139,4 @@ async function runs(limit) {
   return rows.map((r) => ({ id: r.id, at: r.created_at, username: r.username, ok: !!r.ok, hardware: db.parse(r.hardware_json, {}), workload: db.parse(r.workload_json, {}), results: db.parse(r.results_json, []) }));
 }
 
-module.exports = { TARGETS, SAMPLE_KINDS, sample, check, runs, hardware, workload, stats };
+module.exports = { TARGETS, SAMPLE_KINDS, sample, check, runs, hardware, workload, stats, isSimple };

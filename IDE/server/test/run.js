@@ -11,6 +11,8 @@ const { fork, spawn } = require('child_process');
 const WebSocket = require('ws');
 
 const ROOT = path.join(__dirname, '..');
+// Test MySQL port: 3317, or EAGLE_TEST_DB_PORT when another program already uses 3317.
+const TEST_DB_PORT = Number(process.env.EAGLE_TEST_DB_PORT) || 3317;
 const TEST_CONFIG = path.join(ROOT, 'config', 'test-server.json');
 process.env.EAGLE_CONFIG = TEST_CONFIG;
 const config = require('../src/core/config');
@@ -29,7 +31,7 @@ function writeTestConfig() {
   const c = config.merge(config.DEFAULTS, {
     general: { serverName: 'Eagle Engine Test', serverId: 'ES-TEST', consolePort: CONSOLE, apiPort: API, wsPort: WS, logLevel: 'info' },
     paths: { projects: 'data/test/projects', packages: 'data/test/packages', data: 'data', logs: 'logs/test', backups: 'data/test/backups', updates: 'data/test/updates' },
-    database: { database: 'bizdb_test', port: 3317 }, // own port: tests run beside a running Eagle Engine
+    database: { database: 'bizdb_test', port: TEST_DB_PORT }, // own port: tests run beside a running Eagle Engine
     integration: { pollIntervalMs: 300, reconnectMs: 1000, commandTimeoutMs: 3000, measurementLogIntervalMs: 500 },
     security: { maxLoginAttempts: 3, lockoutMinutes: 1 },
     backup: { enabled: false, schedule: '0 2 * * *', keep: 3 }
@@ -2037,7 +2039,7 @@ async function main() {
     await root.query('CREATE VIEW ext_legacy_test.v_big AS SELECT id, customer, amount FROM ext_legacy_test.orders WHERE amount > 100');
     for (const h of ['127.0.0.1', 'localhost']) await root.query("GRANT SELECT ON ext_legacy_test.* TO 'ext_reader'@'" + h + "' IDENTIFIED BY 'Rd#2026ext'");
     await root.end();
-    const base = { host: '127.0.0.1', port: 3317, database: 'ext_legacy_test', username: 'ext_reader' };
+    const base = { host: '127.0.0.1', port: TEST_DB_PORT, database: 'ext_legacy_test', username: 'ext_reader' };
     const wrong = await admin.post('/datasources/test', Object.assign({ password: 'nope' }, base));
     assert.strictEqual(wrong.body.ok, false, wrong.text); assert.ok(/Access denied/.test(wrong.body.error), wrong.text);
     const tried = await admin.post('/datasources/test', Object.assign({ password: 'Rd#2026ext' }, base));
@@ -5323,14 +5325,22 @@ async function main() {
     }
   });
 
-  await test('load test: concurrent users at the small and medium levels, with requests and transactions per second, response times, CPU, memory, storage and recovery time; one at a time; saved (SRS 15.3)', async () => {
+  await test('load test: concurrent users (in a process of their own) at the small and medium levels, with requests, transactions and workflows per second, response times, CPU, memory, storage and recovery time; one at a time; saved (SRS 15.3)', async () => {
     assert.strictEqual((await op.post('/performance/load', { seconds: 2 })).status, 403, 'only those who may control the server');
     assert.strictEqual((await admin.post('/performance/load', { levels: ['huge'] })).status, 400);
-    const st = await admin.post('/performance/load', { levels: ['small', 'medium'], seconds: 2 });
+    // The workflow under load runs by itself: one that waits (a timer) or does not exist is refused.
+    const wfDef = { nodes: [{ id: 's', type: 'start' }, { id: 'a', type: 'assign', assign: { total: 'qty * 2' } }, { id: 'e', type: 'end' }], flows: [{ id: 'f1', from: 's', to: 'a' }, { id: 'f2', from: 'a', to: 'e' }] };
+    const made = await admin.post('/workflows', { code: 'WF_LoadCalc', name: 'Load calc', definition: wfDef });
+    assert.strictEqual(made.status, 201, made.text);
+    const waits = await admin.post('/performance/load', { seconds: 2, workflow: 'WF_Timers' });
+    assert.strictEqual(waits.status, 400, waits.text);
+    assert.ok(/runs by itself/.test(waits.body.error && (waits.body.error.message || waits.body.error)), waits.text);
+    assert.strictEqual((await admin.post('/performance/load', { seconds: 2, workflow: 'WF_NoSuch' })).status, 400);
+    const st = await admin.post('/performance/load', { levels: ['small', 'medium'], seconds: 2, workflow: 'WF_LoadCalc', workflowInput: { qty: 21 } });
     assert.strictEqual(st.status, 202, st.text);
     assert.strictEqual(st.body.running, true);
     assert.strictEqual((await admin.post('/performance/load', { seconds: 2 })).status, 409, 'one at a time');
-    const done = await waitFor(async () => { const r = (await admin.get('/performance/load')).body; return r.status.running ? null : r; }, 60000, 'the load test');
+    const done = await waitFor(async () => { const r = (await admin.get('/performance/load')).body; return r.status.running ? null : r; }, 180000, 'the load test');
     assert.strictEqual(done.status.error, null, done.status.error);
     const run = done.runs[0];
     assert.strictEqual(run.id, done.status.lastId);
@@ -5342,10 +5352,21 @@ async function main() {
       assert.ok(l.p95 > 0 && l.max >= l.p95, JSON.stringify(l));
       assert.ok(l.cpuEngine >= 0 && l.cpuComputer >= 0 && l.memoryPeakMb > 10 && l.databaseMb > 0, JSON.stringify(l));
       assert.ok(l.recoveryMs !== null, 'recovered: ' + JSON.stringify(l));
+      assert.ok(l.cpuClients >= 0, 'virtual users measured apart: ' + JSON.stringify(l));
+      assert.ok(l.workflows > 0 && l.workflowErrors === 0 && l.workflowsPerMinute > 0 && l.workflowP95 > 0, 'workflows under load: ' + JSON.stringify(l));
     });
+    assert.deepStrictEqual(run.levels.map((l) => l.workflowWorkers), [1, 2]);
     assert.ok(run.hardware.cores > 0 && run.extra.paths.length >= 2, JSON.stringify(run.extra));
+    assert.strictEqual(run.extra.workflow, 'WF_LoadCalc');
+    assert.strictEqual(run.extra.clientsSeparate, true);
     assert.ok(typeof run.extra.workflowsPerMinutePeak === 'number' && typeof run.extra.aiInferences === 'number');
-    return run.levels.map((l) => l.id + ' ' + l.requestsPerSecond + ' req/s, ' + l.transactionsPerSecond + ' tx/s').join('; ');
+    // Its runs are real executions with the right result, kept apart from daily use (trigger type loadtest).
+    const ex = (await admin.get('/executions?q=WF_LoadCalc&limit=20')).body;
+    const mine = (ex.items || ex).filter((x) => x.targetCode === 'WF_LoadCalc');
+    assert.ok(mine.length > 0 && mine.every((x) => x.triggerType === 'loadtest'), JSON.stringify(mine.slice(0, 2)));
+    const one = mine.find((x) => x.status === 'completed');
+    assert.ok(one && one.output && one.output.total === 42, JSON.stringify(one));
+    return run.levels.map((l) => l.id + ' ' + l.requestsPerSecond + ' req/s, ' + l.transactionsPerSecond + ' tx/s, ' + l.workflowsPerMinute + ' wf/min').join('; ');
   });
 
   await test('directory sign-in (LDAP): directory users sign in with the directory password, are created at the first sign-in, get the roles of their groups (never System Administrator); local accounts unchanged (SEC-001)', async () => {

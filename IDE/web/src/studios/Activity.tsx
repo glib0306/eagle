@@ -7,6 +7,8 @@ import { Icon } from '@shared/icons';
 import { useCommands } from '../kinds';
 import { VersionsDialog } from './index';
 import { NewDialog } from '../App';
+import { PermissionSelect, GrantsBuilder } from '../lib/PermissionPicker';
+import { useChoices, withChoices } from '../lib/choices';
 
 interface Handler { name: string; domain: string; description: string; permission: string | null; inputs: ArgDef[] }
 type Form = { name: string; description: string; domain: string; projectId: number | null; timeoutMs: string; type: string; handler: string; script: string; workflow: string; inputArgs: ArgDef[]; outputArgs: ArgDef[]; config: any; requiredPermission: string; enabled: boolean; grants: string; lockConfig: boolean };
@@ -34,6 +36,7 @@ export default function ActivityEditor({ id, tab, active }: { id: number; tab: T
   const scripts = useLoad(() => get<{ items: Script[] }>('/scripts'), []);
   const workflows = useLoad(() => get<{ items: Workflow[] }>('/workflows'), []);
   const projects = useLoad(() => get<{ items: Project[] }>('/projects'), []);
+  const choices = useChoices();
   const history = useLoad(() => get<{ items: Execution[] }>('/executions?limit=30&type=activity&q=' + encodeURIComponent(act ? act.code : '')).catch(() => ({ items: [] as Execution[] })), [act && act.code]);
 
   const load = useCallback(() => get<Activity>('/activities/' + id).then((a) => { setAct(a); setFormState(toForm(a)); setDirtyState(false); ws.setDirty(key, false); }).catch((e) => setError(e.message)), [id, key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -149,15 +152,13 @@ export default function ActivityEditor({ id, tab, active }: { id: number; tab: T
                   <Field label="Domain"><Select value={form.domain} disabled={readOnly} onValue={(v) => upd({ domain: v })} options={DOMAINS} /></Field>
                   <Field label="Project"><Select value={form.projectId || ''} disabled={readOnly} placeholder="(none)" onValue={(v) => upd({ projectId: Number(v) || null })} options={(projects.data ? projects.data.items : []).map((p) => ({ value: String(p.id), label: p.code }))} /></Field>
                   <Field label="Timeout (ms)" hint="Empty = server default"><Input value={form.timeoutMs} disabled={readOnly} onValue={(v) => upd({ timeoutMs: v.replace(/[^0-9]/g, '') })} /></Field>
-                  <Field label="Required permission" hint="Users without it cannot run this activity"><Input value={form.requiredPermission} disabled={readOnly} list="perm-list" onValue={(v) => upd({ requiredPermission: v })} /></Field>
-                  <Field label="Grants" wide hint="Permissions this activity lends to its own work, separated by ; e.g. database.manage:erp_*; tasks.assign. Users then need no table rights of their own; they change data only through this activity.">
-                    <Input value={form.grants} disabled={readOnly} list="grant-list" onValue={(v) => upd({ grants: v })} /></Field>
+                  <Field label="Required permission" hint="Users without it cannot run this activity"><PermissionSelect value={form.requiredPermission} disabled={readOnly} none="(anyone who may run activities)" onValue={(v) => upd({ requiredPermission: v })} /></Field>
+                  <Field label="Grants" wide hint="Permissions this activity lends to its own work. Users then need no table rights of their own; they change data only through this activity.">
+                    <GrantsBuilder value={form.grants} disabled={readOnly} prefix={form.domain === 'common' ? undefined : form.domain + '_'} onValue={(v) => upd({ grants: v })} /></Field>
                   <Field label="Lock configuration" hint="Callers cannot override the configuration (always on with grants)"><Toggle value={form.lockConfig || !!form.grants.trim()} disabled={readOnly || !!form.grants.trim()} onValue={(v) => upd({ lockConfig: v })} /></Field>
                   <Field label="Enabled"><Toggle value={form.enabled} disabled={readOnly} onValue={(v) => upd({ enabled: v })} /></Field>
                   <Field label="Description" wide><textarea rows={2} value={form.description} disabled={readOnly} onChange={(e) => upd({ description: e.target.value })} /></Field>
                 </div>
-                <datalist id="grant-list">{['database.view', 'database.manage', 'database.manage:' + (form.domain === 'common' ? 'app' : form.domain) + '_*', 'tasks.assign', 'events.publish', 'devices.view', 'messages.broadcast'].map((p) => <option key={p} value={p} />)}</datalist>
-                <datalist id="perm-list">{['executions.run', 'devices.command', 'database.view', 'database.manage', 'events.publish', 'executions.control'].map((p) => <option key={p} value={p} />)}</datalist>
               </Panel>
               <Panel title="Implementation" icon="code">
                 <div className="type-pick">
@@ -219,8 +220,8 @@ export default function ActivityEditor({ id, tab, active }: { id: number; tab: T
         ) : null}
         {view === 'config' ? (
           <Panel title="Handler configuration" icon="sliders">
-            <p className="dim">Fixed values merged under the activity input before the handler runs{h ? ' (handler ' + h.name + ' accepts: ' + h.inputs.map((i) => i.name).join(', ') + ')' : ''}. Example for data.query: {'{ "table": "customer", "orderBy": "id" }'}.</p>
-            <JsonBox rows={14} value={form.config} readOnly={readOnly} onValue={(v) => upd({ config: v })} />
+            <p className="dim">Fixed values for the handler{h ? ' ' + h.name : ''}: fill in the ones that never change (for example the table). The activity input fills the rest when it runs.</p>
+            <JsonBox rows={14} value={form.config} readOnly={readOnly} onValue={(v) => upd({ config: v })} args={h ? withChoices(h.inputs, choices.data, form.config) : undefined} />
           </Panel>
         ) : null}
         {view === 'test' ? (

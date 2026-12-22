@@ -140,7 +140,7 @@ export default function ApiDesigner({ res, content, setContent, readOnly, regist
               <header><b>Endpoint Configuration</b><span className="grow" /><label className="check">Enabled <Toggle value={ep.enabled !== false} disabled={readOnly} onValue={(v) => patch({ enabled: v ? undefined : false })} /></label></header>
               <div className="api-config-grid">
                 <Field label="Method"><Select value={ep.method} onValue={(v) => patch({ method: v })} options={METHODS} disabled={readOnly} /></Field>
-                <Field label="Path" hint="Use :name for path parameters"><Input className="mono" value={ep.path} onValue={(v) => patch({ path: v })} disabled={readOnly} /></Field>
+                <Field label="Path" hint="Words, and values taken from the address (parameters)"><PathBuilder value={ep.path} params={act ? (act.inputArgs || []).map((x: any) => x.name) : []} disabled={readOnly} onValue={(v) => patch({ path: v })} /></Field>
                 <Field label="Business Activity"><Select value={ep.activity} onValue={(v) => patch({ activity: v })} placeholder="(choose)" disabled={readOnly} options={activities.map((a) => ({ value: a.code, label: a.code + ' · ' + a.name + (a.enabled ? '' : ' (disabled)') }))} /></Field>
                 <Field label="Summary"><Input value={ep.summary || ''} placeholder={act ? act.name : ''} onValue={(v) => patch({ summary: v })} disabled={readOnly} /></Field>
                 <Field label="Description" wide><Input value={ep.description || ''} onValue={(v) => patch({ description: v })} disabled={readOnly} /></Field>
@@ -228,5 +228,29 @@ export default function ApiDesigner({ res, content, setContent, readOnly, regist
         <PropSection title="Documentation" open={false}><p className="dim small">OpenAPI 3.0 with request and response schemas from the activities' arguments.</p><Btn small icon="download" onClick={exportOpenApi}>Export OpenAPI</Btn></PropSection>
       </aside>
     </div>
+  );
+}
+
+// The path as pieces: fixed words and parameters (":name", a value taken from the address and passed to the activity).
+function PathBuilder({ value, onValue, params, disabled }: { value: string; onValue(v: string): void; params: string[]; disabled?: boolean }) {
+  const [word, setWord] = useState('');
+  const segs = (value || '').split('/').filter(Boolean);
+  const put = (list: string[]) => onValue('/' + list.join('/'));
+  const free = params.filter((p) => segs.indexOf(':' + p) < 0);
+  const addWord = () => { const w = word.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''); if (w) { put(segs.concat([w])); setWord(''); } };
+  return (
+    <span className="xb-tpl api-path">
+      <span className="dim mono">/</span>
+      {segs.map((s, i) => <span key={i} className={'xb-chip' + (s[0] === ':' ? ' xb-f' : '')} title={s[0] === ':' ? 'Parameter: the value in this place of the address' : 'A fixed word'}>
+        {s[0] === ':' ? '{' + s.slice(1) + '}' : s}
+        {!disabled ? <button className="x" title="Remove" onClick={() => put(segs.filter((_, j) => j !== i))}><Icon name="x" size={10} /></button> : null}
+      </span>)}
+      {!disabled ? <>
+        <input className="xb-in" value={word} placeholder="word" size={8} onChange={(e) => setWord(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === '/') { e.preventDefault(); addWord(); } }} onBlur={addWord} />
+        <select className="xb-in xb-add" value="" title="A value taken from this place of the address" onChange={(e) => { if (e.target.value) put(segs.concat([':' + e.target.value])); }}>
+          <option value="">+ parameter</option>{free.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </> : null}
+    </span>
   );
 }

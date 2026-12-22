@@ -141,6 +141,15 @@ export function emptyLogic(title?: string): Logic {
   ] };
 }
 
+// A first plugin handler built with blocks: says hello to the name it is given.
+export function helloLogic(): Logic {
+  const name: Expr = { k: 'fn', fn: 'join', args: [txt('Hello '), { k: 'input', path: 'name' }] };
+  return { v: 1, steps: [
+    { id: newId(), t: 'log', level: 'info', v: { k: 'fn', fn: 'join', args: [txt('Hello from '), { k: 'user', field: 'username' }] } },
+    { id: newId(), t: 'return', v: { k: 'obj', fields: [{ key: 'text', v: name }] } }
+  ] };
+}
+
 // Child step lists of a step (for walking, moving and deleting).
 export function childLists(s: Step): Step[][] {
   switch (s.t) {

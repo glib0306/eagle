@@ -1,5 +1,6 @@
 // Kinds of things the IDE edits, with their studio, icon and the content a new one starts with.
 import { useEffect } from 'react';
+import { compile, helloLogic } from './lib/logic';
 
 export interface KindInfo { label: string; plural: string; icon: string; studio: string; color: string }
 
@@ -67,7 +68,7 @@ export function defaultContent(kind: string, name: string): any {
     case 'ioconfig': return { device: '', points: [] };
     case 'cpsconfig': return { history: [], alarms: [], controls: [] };
     case 'app': return { title: name, domain: 'common', branding: { color: '#1f6fb2' }, screens: [{ id: 'tasks', type: 'tasks', title: 'My tasks', icon: 'userTask' }, { id: 'messages', type: 'messages', title: 'Messages', icon: 'message' }], home: 'tasks', offline: { enabled: false, tables: [] } };
-    case 'plugin': return { prefix: 'my', description: name, handlers: [{ name: 'my.hello', description: 'Says hello', domain: 'common', inputs: [{ name: 'name', type: 'string' }], source: "eagle.log('Hello from ' + eagle.user.username);\nreturn { text: 'Hello ' + (input.name || 'world') };\n" }] };
+    case 'plugin': return { prefix: 'my', description: name, handlers: [{ name: 'my.hello', description: 'Says hello', domain: 'common', inputs: [{ name: 'name', type: 'string' }], source: compile(helloLogic()).code }] };
     case 'decision': return { hitPolicy: 'FIRST', inputs: [{ label: 'Amount', expression: 'amount', type: 'number' }], outputs: [{ name: 'result', type: 'string' }], rules: [{ inputEntries: ['>= 1000'], outputEntries: ['"high"'] }, { inputEntries: ['-'], outputEntries: ['"normal"'] }] };
     case 'testsuite': return { cases: [], load: { target: '', type: 'activity', input: {}, count: 20, concurrency: 4 } };
     default: return {};

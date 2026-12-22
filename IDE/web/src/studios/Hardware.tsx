@@ -15,6 +15,8 @@ import { Sparkline } from '../lib/charts';
 import { DesignerProps } from './index';
 import { hubShown, showInHub, onHubShown } from '../pages';
 import { UNITS as ISO_UNITS, unitOf } from '@isoformats';
+import { AddressBuilder } from '../lib/AddressBuilder';
+import { useExpert } from '../lib/expert';
 
 interface Device { id: number; code: string; name: string; type: string; protocol: string; host: string | null; port: number | null; unitId: number | null; gatewayId: number | null; gatewayCode: string | null; groupId: number | null; location: string | null; enabled: boolean; status: string; statusMessage: string | null; lastSeenAt: string | null; channelCount: number; alarmCount: number; config: any; description?: string | null }
 interface Group { id: number; parentId: number | null; code: string; name: string; description: string | null; isa95Level?: string | null; devices: number }
@@ -638,8 +640,8 @@ function DeviceDialog({ device, groups, gateways, defaultGroup, onClose, onSaved
         </> : null}
         {f.protocol === 'serial' ? <>
           <Field label="Data format" hint={SERIAL_FORMAT_HINT[cfg.format || 'values']}><Select value={cfg.format || 'values'} onValue={setC('format')} options={[{ value: 'values', label: 'Readings as NAME:value lines' }, { value: 'scale', label: 'Weighing scale' }, { value: 'nmea', label: 'GPS receiver (NMEA)' }, { value: 'scanner', label: 'RFID / barcode / QR scanner' }]} /></Field>
-          <Field label="Poll command" hint="Sent before each read, e.g. READ\r\n (optional)"><Input value={cfg.pollCommand || ''} onValue={setC('pollCommand')} /></Field>
-          <Field label="Write format" hint="Default {address}={value}\r\n"><Input value={cfg.writeFormat || ''} onValue={setC('writeFormat')} /></Field>
+          <Field label="Poll command" hint="Text sent before each read (optional), e.g. READ"><SerialPoll value={cfg.pollCommand || ''} onValue={setC('pollCommand')} /></Field>
+          <Field label="Write format" hint="How a value is sent: channel address, separator, value, line ending"><SerialWrite value={cfg.writeFormat || ''} onValue={setC('writeFormat')} /></Field>
         </> : null}
         {f.protocol === 'mqtt' ? <>
           <Field label="User name"><Input value={cfg.username || ''} onValue={setC('username')} /></Field>
@@ -730,7 +732,7 @@ function ChannelDialog({ device, channel, onClose, onSaved }: { device: Device; 
         <Field label="Name"><Input value={f.name} onValue={set('name')} /></Field>
         <Field label="Direction"><Select value={f.direction} onValue={set('direction')} options={[{ value: 'in', label: 'in (read)' }, { value: 'out', label: 'out (write)' }, { value: 'inout', label: 'in/out' }]} /></Field>
         <Field label="Data type"><Select value={f.dataType} onValue={set('dataType')} options={meta.data ? meta.data.dataTypes : [f.dataType]} /></Field>
-        <Field label="Address" hint={ADDRESS_HINT[device.protocol] || 'Simulator: any name'}><Input className="mono" value={f.address} onValue={set('address')} /></Field>
+        <Field label="Address" wide hint={device.protocol === 'opcua' ? ADDRESS_HINT.opcua + ' — or pick it below' : undefined}>{device.protocol === 'opcua' ? <Input className="mono" value={f.address} onValue={set('address')} /> : <AddressBuilder protocol={device.protocol} value={f.address} output={f.direction !== 'in'} onValue={set('address')} />}</Field>
         {device.protocol === 'opcua' ? <OpcUaBrowser device={device} onPick={(nodeId, name, dataType) => setF(Object.assign({}, f, { address: nodeId, name: f.name || name, dataType: dataType === 'Boolean' ? 'bool' : f.dataType }))} /> : null}
         <Field label="Unit (ISO 80000 / SI)"><Select value={f.unit} onValue={set('unit')} placeholder="(none)" options={unitOptions(f.unit)} /></Field>
         <Field label="Scale"><Input type="number" value={f.scale} onValue={set('scale')} /></Field>
@@ -1306,5 +1308,36 @@ export function IoConfigEditor({ res, content, setContent, readOnly, register, a
       </table>
       {!points.length ? <Empty icon="chip">Map device addresses to named points, then apply them as channels.</Empty> : null}
     </div>
+  );
+}
+
+// Serial line endings as choices; the driver reads the escapes \r and \n.
+const ENDINGS = [{ value: '\r\n', label: 'new line (CR LF)' }, { value: '\n', label: 'new line (LF)' }, { value: '\r', label: 'carriage return (CR)' }, { value: '', label: 'nothing' }];
+function splitEnding(v: string): [string, string] { for (const e of ['\r\n', '\n', '\r']) if (v.endsWith(e)) return [v.slice(0, -e.length), e]; return [v, '']; }
+
+function SerialPoll({ value, onValue }: { value: string; onValue(v: string): void }) {
+  const [text, end] = splitEnding(value);
+  const [ending, setEnding] = useState(value ? end : '\r\n');
+  return (
+    <span className="row gap">
+      <Input value={text} placeholder="(nothing)" onValue={(t) => onValue(t ? t + ending : '')} />
+      <Select value={ending} onValue={(e) => { setEnding(e); if (text) onValue(text + e); }} options={ENDINGS} />
+    </span>
+  );
+}
+
+const SEPARATORS = [{ value: '=', label: 'address=value' }, { value: ':', label: 'address:value' }, { value: ',', label: 'address,value' }, { value: ' ', label: 'address value' }];
+function SerialWrite({ value, onValue }: { value: string; onValue(v: string): void }) {
+  const expert = useExpert();
+  const m = /^\{address\}(.*)\{value\}((?:\r)?(?:\n)?)$/.exec(value || '{address}={value}\r\n');
+  if (!m || SEPARATORS.every((x) => x.value !== m[1])) {
+    return expert ? <Input className="mono" value={value} onValue={onValue} /> : <span className="row gap"><span className="mono dim">{value}</span><Btn small onClick={() => onValue('')}>Use the standard format</Btn></span>;
+  }
+  const put = (sep: string, end: string) => { const v = '{address}' + sep + '{value}' + end; onValue(v === '{address}={value}\r\n' ? '' : v); };
+  return (
+    <span className="row gap">
+      <Select value={m[1]} onValue={(x) => put(x, m[2])} options={SEPARATORS} />
+      <Select value={m[2]} onValue={(x) => put(m[1], x)} options={ENDINGS} />
+    </span>
   );
 }

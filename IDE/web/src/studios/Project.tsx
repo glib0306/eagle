@@ -1,7 +1,7 @@
 // Business Project studio: overview (actions, information, modules, timeline, status), properties,
 // contents, packages and executions; deploy / stop and package build.
 import { useCallback, useEffect, useState } from 'react';
-import { get, put, post, del, Project, Resource, Execution, errorText } from '../api';
+import { get, put, post, del, Project, Resource, Execution } from '../api';
 import { Tab, useWs, useLoad, tabId } from '../store';
 import { Btn, Field, Input, Select, Badge, Panel, Loading, ErrorBox, fmtTime, fmtDur, useRun, useSaveKey, DOMAINS, PromptDialog, Tabs, HeroCard, useToolbox } from '../ui';
 import { Icon } from '@shared/icons';
@@ -9,6 +9,7 @@ import { RES_KINDS, kindInfo, useCommands } from '../kinds';
 import { NewDialog, openStudio } from '../App';
 import { ActionCards, ModuleTiles, Timeline, ProgressRows, QuickActions, span } from '../overview';
 import GenerateAppDialog from './GenerateApp';
+import { BuildDialog } from './Packages';
 
 interface Item { id: number; code: string; name: string; type?: string; version?: number; createdAt?: string; updatedAt?: string }
 interface ProjectDetail extends Project { activities: Item[]; scripts: Item[]; workflows: Item[]; packages: any[] }
@@ -273,18 +274,7 @@ export default function ProjectEditor({ id, tab, active }: { id: number; tab: Ta
         fields={[{ name: 'code', label: 'Code of the copy', value: data.code + '_COPY' }, { name: 'name', label: 'Name', value: data.name + ' (copy)' }, { name: 'suffix', label: 'Suffix of the copied items', value: 'COPY', hint: 'BA_Order becomes BA_Order_COPY; references between the items are renamed too. Data models are shared: the copy uses the same tables.' }]}
         onSubmit={(v) => run('Duplicate', async () => { const r = await post<{ project: Project; copied: any }>('/projects/' + id + '/duplicate', v); ws.refresh(); ws.open('project', r.project.id, r.project.code, 'folder'); }, 'Project duplicated')} /> : null}
       {generating ? <GenerateAppDialog projectId={id} onClose={() => setGenerating(false)} onDone={() => { res.reload(); reload(); }} /> : null}
-      {building ? <PromptDialog title={'Build package from ' + data.code} submitLabel="Build" onClose={() => setBuilding(false)}
-        fields={[{ name: 'name', label: 'Package name', value: data.code }, { name: 'version', label: 'Version', value: data.version, hint: 'Must be higher than every existing version of this package' }, { name: 'deps', label: 'Dependencies (name@range, comma separated)', value: '' }, { name: 'description', label: 'Description', value: data.description || '' }]}
-        onSubmit={async (v) => {
-          const dependencies: Record<string, string> = {};
-          v.deps.split(',').map((s) => s.trim()).filter(Boolean).forEach((s) => { const i = s.lastIndexOf('@'); if (i > 0) dependencies[s.slice(0, i)] = s.slice(i + 1); else dependencies[s] = '*'; });
-          try {
-            const k = await post<any>('/packages/build', { projectId: id, name: v.name, version: v.version, description: v.description, dependencies });
-            ws.log('success', 'Package', 'Built ' + k.name + ' ' + k.version + ' (' + Object.keys(k.summary).map((x) => k.summary[x] + ' ' + x).join(', ') + ')');
-            reload(); ws.refresh();
-          } catch (e: any) { ws.log('error', 'Package', errorText(e)); throw e; }
-        }} />
-        : null}
+      {building ? <BuildDialog projectId={id} onClose={() => setBuilding(false)} onBuilt={() => { reload(); ws.refresh(); }} /> : null}
     </div>
   );
   void tab;
